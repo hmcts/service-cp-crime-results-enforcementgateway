@@ -1,0 +1,13 @@
+{
+  "description": "A NOWS data item name outside the contract's enum: 400 INVALID_PAYLOAD, APIM never called",
+  "request": {
+    "set": {
+      "/nowsDataRequest/nowsDataItems/0/name": "Account Balances"
+    }
+  },
+  "expected": {
+    "status": 400,
+    "apimCalls": 0,
+    "error": "INVALID_PAYLOAD"
+  }
+}

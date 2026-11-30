@@ -3,6 +3,7 @@ package uk.gov.hmcts.cp.integration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.jms.config.JmsListenerEndpointRegistry;
@@ -14,8 +15,11 @@ import java.util.Collection;
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalToJson;
+import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
@@ -104,5 +108,30 @@ class JmsListenersIntegrationTest extends GatewayIntegrationTestBase {
         assertThat(confirmedHearingCallbacks()).hasSize(1);
         assertThat(output.getAll().split("Failed to process " + HEARING_CONFIRMED + " event", -1)).hasSize(2);
         assertThat(output.getAll()).contains("MessageFormatException");
+    }
+
+    // Progression and Reference Data are called with their own configured system users (CJSCPPUID), never another header
+    @Test
+    void lookupsShouldCarryTheirConfiguredSystemUsers(
+            @Value("${cp.progression.query-api.cjscppuid}") final String progressionUser,
+            @Value("${cp.referencedata.query-api.cjscppuid}") final String refdataUser) {
+        final String roomId = "5b1f6c1e-2222-4a2b-9c3d-000000000002";
+        stubProgressionCase(CASE_ID, ENFORCEMENT_OU_CODE, "12GD3456789");
+        STUBS.stubFor(get(urlPathEqualTo(REFERENCEDATA_PATH + "/police-opt-courtroom-mappings"))
+                .willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json")
+                        .withBody("{\"ouCourtRoomCodes\":[\"B01LY01\"]}")));
+        STUBS.stubFor(post(urlEqualTo(CONFIRMED_HEARING_PATH)).willReturn(aResponse().withStatus(200)));
+
+        publish(HEARING_CONFIRMED, CONFIRMED_EVENT.replace("{\"code\":\"B01LY00\"}", "{\"code\":\"B01LY00\",\"roomId\":\"" + roomId + "\"}"));
+        awaitProcessed();
+
+        assertThat(progressionUser).isNotEqualTo(refdataUser);
+        assertThat(STUBS.findAll(getRequestedFor(urlEqualTo(PROGRESSION_PATH + "/prosecutioncases/" + CASE_ID))))
+                .singleElement().satisfies(request -> assertThat(request.getHeader("CJSCPPUID")).isEqualTo(progressionUser));
+        assertThat(STUBS.findAll(getRequestedFor(urlPathEqualTo(REFERENCEDATA_PATH + "/police-opt-courtroom-mappings"))
+                        .withQueryParam("courtRoomUuid", equalTo(roomId))))
+                .singleElement().satisfies(request -> assertThat(request.getHeader("CJSCPPUID")).isEqualTo(refdataUser));
+        assertThat(confirmedHearingCallbacks()).singleElement().satisfies(callback ->
+                assertThat(callback.getBodyAsString()).contains("\"courtHearingLocation\":\"B01LY01\""));
     }
 }

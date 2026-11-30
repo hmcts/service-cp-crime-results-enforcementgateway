@@ -1,0 +1,19 @@
+{
+  "description": "Values exactly at their maxLength (caseUrn 36, courtHearingLocation 7, postcode 8, resultCode 10) are valid and reach APIM unchanged",
+  "request": {
+    "set": {
+      "/caseUrn": "TST000000000000000000000000000000001",
+      "/courtHearingLocation": "X99ZZ00",
+      "/defendantDetails/postcode": "TE99 9ZZ",
+      "/results/1/resultCode": "TSTCODE010"
+    }
+  },
+  "apim": {
+    "status": 200,
+    "bodyResource": "hearingresulted/response.json"
+  },
+  "expected": {
+    "status": 200,
+    "apimCalls": 1
+  }
+}

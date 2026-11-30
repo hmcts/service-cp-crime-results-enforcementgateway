@@ -1,0 +1,13 @@
+{
+  "description": "paymentTerms sent without paymentDueDate (required when the block is sent, CIMD-4251): 400 INVALID_PAYLOAD, APIM never called",
+  "request": {
+    "remove": [
+      "/paymentTerms/paymentDueDate"
+    ]
+  },
+  "expected": {
+    "status": 400,
+    "apimCalls": 0,
+    "error": "INVALID_PAYLOAD"
+  }
+}

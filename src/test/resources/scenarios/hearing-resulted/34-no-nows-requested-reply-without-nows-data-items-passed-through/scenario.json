@@ -1,0 +1,21 @@
+{
+  "description": "No nowsDataRequest and no paymentTerms (both optional, CIMD-4611 / CIMD-4251): the request reaches APIM without them and Libra's reply without nowsDataItems is returned (200)",
+  "request": {
+    "remove": [
+      "/nowsDataRequest",
+      "/paymentTerms"
+    ]
+  },
+  "apim": {
+    "status": 200,
+    "body": {
+      "caseUrn": "E012345678",
+      "timestamp": "2026-05-03T14:30:00Z",
+      "correlationId": "9f3d2e42-8d30-4d16-9dd6-6d4e26889d5c"
+    }
+  },
+  "expected": {
+    "status": 200,
+    "apimCalls": 1
+  }
+}
