@@ -1,0 +1,20 @@
+{
+  "description": "NOWS data was requested but Libra's 200 reply has no nowsDataItems (CIMD-4611 only allows that when nothing was requested): 502 INVALID_RESPONSE",
+  "apim": {
+    "status": 200,
+    "body": {
+      "caseUrn": "E012345678",
+      "timestamp": "2026-05-03T14:30:00Z"
+    }
+  },
+  "expected": {
+    "status": 502,
+    "apimCalls": 1,
+    "error": "LIBRA_CALL_FAILED",
+    "details": {
+      "libraStatus": 200,
+      "errorCode": "INVALID_RESPONSE",
+      "errorDescription": "response body lacks a required HearingResultedResponse field"
+    }
+  }
+}

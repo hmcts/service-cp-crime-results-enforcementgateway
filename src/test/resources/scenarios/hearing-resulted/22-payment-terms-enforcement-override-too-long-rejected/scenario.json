@@ -1,0 +1,13 @@
+{
+  "description": "enforcementOverride longer than 6 characters: 400 INVALID_PAYLOAD, APIM never called (never truncated)",
+  "request": {
+    "set": {
+      "/paymentTerms/enforcementOverride": "TSTOVR7"
+    }
+  },
+  "expected": {
+    "status": 400,
+    "apimCalls": 0,
+    "error": "INVALID_PAYLOAD"
+  }
+}

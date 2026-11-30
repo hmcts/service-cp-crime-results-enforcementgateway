@@ -1,0 +1,15 @@
+{
+  "description": "Libra accepts with 204 No Content: 502 INVALID_RESPONSE carrying 204, so the caller knows GOB accepted it",
+  "apim": {
+    "status": 204
+  },
+  "expected": {
+    "status": 502,
+    "apimCalls": 1,
+    "error": "LIBRA_CALL_FAILED",
+    "details": {
+      "libraStatus": 204,
+      "errorCode": "INVALID_RESPONSE"
+    }
+  }
+}

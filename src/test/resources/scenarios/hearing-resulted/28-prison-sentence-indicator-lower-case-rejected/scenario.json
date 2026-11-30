@@ -1,0 +1,13 @@
+{
+  "description": "prisonSentenceIndicator 'n' (the enum is Y or N, case-sensitive): 400 INVALID_PAYLOAD, APIM never called",
+  "request": {
+    "set": {
+      "/enforcement/prisonSentenceIndicator": "n"
+    }
+  },
+  "expected": {
+    "status": 400,
+    "apimCalls": 0,
+    "error": "INVALID_PAYLOAD"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "description": "An empty results list (minItems 1): 400 INVALID_PAYLOAD, APIM never called",
+  "request": {
+    "set": {
+      "/results": []
+    }
+  },
+  "expected": {
+    "status": 400,
+    "apimCalls": 0,
+    "error": "INVALID_PAYLOAD"
+  }
+}

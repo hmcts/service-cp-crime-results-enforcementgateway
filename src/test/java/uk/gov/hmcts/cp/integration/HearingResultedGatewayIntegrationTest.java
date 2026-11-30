@@ -14,6 +14,8 @@ import org.springframework.http.MediaType;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import tools.jackson.databind.node.ObjectNode;
+import uk.gov.hmcts.cp.client.LibraClient;
 import uk.gov.hmcts.cp.support.HearingResultedFixtures;
 import uk.gov.hmcts.cp.support.OwnContract;
 
@@ -111,7 +113,14 @@ class HearingResultedGatewayIntegrationTest {
         mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/hearingResulted")
                         .contentType(MediaType.APPLICATION_JSON).content(HearingResultedFixtures.requestJson()))
                 .andExpect(status().isBadGateway())
-                .andExpect(jsonPath("$.error").value("LIBRA_CALL_FAILED"));
+                .andExpect(jsonPath("$.error").value("LIBRA_CALL_FAILED"))
+                // no response: libraStatus is sent as null (outcome at GOB unknown), not left out
+                .andExpect(jsonPath("$.details", org.hamcrest.Matchers.hasKey("libraStatus")))
+                .andExpect(jsonPath("$.details.libraStatus").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(result -> assertThat(OwnContract.violations("ErrorResponse",
+                        result.getResponse().getContentAsString())).isEmpty());
+        assertThat(APIM.findAll(postRequestedFor(urlEqualTo("/hearingResulted")))).as("no retry").hasSize(1);
+        assertThat(output.getAll()).contains("Libra hearingResulted (via APIM) got no response for caseUrn E012345678");
         assertNoPiiLogged(output);
     }
 
@@ -131,8 +140,7 @@ class HearingResultedGatewayIntegrationTest {
     // nowsDataItems (contract v0.6.0) is a success, not INVALID_RESPONSE (it was reported to the workflow as a 502)
     @Test
     void replyWithoutNowsDataItemsShouldBeAcceptedWhenNoneWereRequested() throws Exception {
-        final tools.jackson.databind.node.ObjectNode request =
-                (tools.jackson.databind.node.ObjectNode) uk.gov.hmcts.cp.client.LibraClient.JSON.readTree(HearingResultedFixtures.requestJson());
+        final ObjectNode request = (ObjectNode) LibraClient.JSON.readTree(HearingResultedFixtures.requestJson());
         request.remove("nowsDataRequest");
         APIM.stubFor(post(urlEqualTo("/hearingResulted"))
                 .willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json")
@@ -151,8 +159,7 @@ class HearingResultedGatewayIntegrationTest {
     // v0.6.0); the gateway forwards the request to APIM unchanged
     @Test
     void requestWithoutPaymentTermsShouldBeForwardedUnchanged(final CapturedOutput output) throws Exception {
-        final tools.jackson.databind.node.ObjectNode request =
-                (tools.jackson.databind.node.ObjectNode) uk.gov.hmcts.cp.client.LibraClient.JSON.readTree(HearingResultedFixtures.requestJson());
+        final ObjectNode request = (ObjectNode) LibraClient.JSON.readTree(HearingResultedFixtures.requestJson());
         assertThat(request.has("paymentTerms")).as("fixture has paymentTerms to remove").isTrue();
         request.remove("paymentTerms");
         APIM.stubFor(post(urlEqualTo("/hearingResulted"))
@@ -175,8 +182,7 @@ class HearingResultedGatewayIntegrationTest {
     // gateway's model round trip unchanged
     @Test
     void requestWithFullPaymentTermsBlockShouldBeForwardedUnchanged() throws Exception {
-        final tools.jackson.databind.node.ObjectNode request =
-                (tools.jackson.databind.node.ObjectNode) uk.gov.hmcts.cp.client.LibraClient.JSON.readTree(HearingResultedFixtures.requestJson());
+        final ObjectNode request = (ObjectNode) LibraClient.JSON.readTree(HearingResultedFixtures.requestJson());
         request.set("paymentTerms", uk.gov.hmcts.cp.client.LibraClient.JSON.readTree("""
                 {"instalmentFrequency":"F","paymentDueDate":"2031-04-11","instalmentAmount":31.29,"lumpSum":2500.37,
                 "paymentCardRequested":"Y","parentToPay":"N"}"""));
@@ -190,6 +196,65 @@ class HearingResultedGatewayIntegrationTest {
 
         APIM.verify(postRequestedFor(urlEqualTo("/hearingResulted"))
                 .withRequestBody(equalToJson(request.toString(), true, false)));
+    }
+
+    // explicit JSON nulls for optional blocks and fields are accepted, and never forwarded to Libra as nulls
+    // (Libra's schemas are additionalProperties: false and not nullable)
+    @Test
+    void explicitNullOptionalValuesShouldNotBeForwardedAsNulls() throws Exception {
+        final ObjectNode request = (ObjectNode) LibraClient.JSON.readTree(HearingResultedFixtures.requestJson());
+        request.putNull("employerDetails");
+        request.putNull("parentGuardianDetails");
+        request.putNull("paymentTerms");
+        request.putNull("nowsDataRequest");
+        ((ObjectNode) request.get("defendantDetails")).putNull("organisationName");
+        APIM.stubFor(post(urlEqualTo("/hearingResulted"))
+                .willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json")
+                        .withBody("{\"caseUrn\":\"E012345678\",\"timestamp\":\"2026-05-03T14:30:00Z\"}")));
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/hearingResulted")
+                        .contentType(MediaType.APPLICATION_JSON).content(request.toString()))
+                .andExpect(status().isOk());
+
+        assertThat(APIM.findAll(postRequestedFor(urlEqualTo("/hearingResulted")))).singleElement().satisfies(sent ->
+                assertThat(sent.getBodyAsString()).doesNotContain("null", "employerDetails", "parentGuardianDetails", "paymentTerms",
+                        "nowsDataRequest", "organisationName"));
+    }
+
+    // documented (workflow research.md open item 16): unknown request fields are dropped, not rejected and not forwarded.
+    // Includes the pre-v0.6.0 name PaymentTerms.paymentTerms (now instalmentFrequency, CIMD-4251): a caller still sending
+    // it gets a 200 but Libra receives no frequency
+    @Test
+    void unknownRequestFieldsShouldBeDroppedNotForwarded() throws Exception {
+        final ObjectNode request = (ObjectNode) LibraClient.JSON.readTree(HearingResultedFixtures.requestJson());
+        request.put("synthUnknownTopLevel", "x");
+        ((ObjectNode) request.get("paymentTerms")).put("paymentTerms", "W");
+        APIM.stubFor(post(urlEqualTo("/hearingResulted"))
+                .willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json")
+                        .withBody(HearingResultedFixtures.responseJson())));
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/hearingResulted")
+                        .contentType(MediaType.APPLICATION_JSON).content(request.toString()))
+                .andExpect(status().isOk());
+
+        APIM.verify(postRequestedFor(urlEqualTo("/hearingResulted"))
+                .withRequestBody(equalToJson(HearingResultedFixtures.requestJson(), true, false)));
+    }
+
+    // Libra's errorDescription can quote payload values: returned to the workflow in details, never logged
+    @Test
+    void libraErrorDescriptionShouldBeReturnedButNotLogged(final CapturedOutput output) throws Exception {
+        APIM.stubFor(post(urlEqualTo("/hearingResulted"))
+                .willReturn(aResponse().withStatus(400).withHeader("Content-Type", "application/json")
+                        .withBody("{\"errorCode\":\"E400\",\"errorDescription\":\"surname Synthsurname too long\"}")));
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/hearingResulted")
+                        .contentType(MediaType.APPLICATION_JSON).content(HearingResultedFixtures.requestJson()))
+                .andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.details.libraStatus").value(400))
+                .andExpect(jsonPath("$.details.errorDescription").value("surname Synthsurname too long"));
+        assertThat(output.getAll()).contains("failed for caseUrn E012345678 with HTTP 400 (E400)").doesNotContain("Synthsurname");
+        assertNoPiiLogged(output);
     }
 
     private static void assertNoPiiLogged(final CapturedOutput output) {

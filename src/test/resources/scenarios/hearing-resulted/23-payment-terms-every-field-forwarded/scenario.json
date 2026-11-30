@@ -1,0 +1,26 @@
+{
+  "description": "A paymentTerms block with every v0.8.0 field (instalmentFrequency, decimal amounts, lump sum, enforcement override fields at their max length) reaches APIM unchanged and Libra's reply is returned (CIMD-4251)",
+  "request": {
+    "set": {
+      "/paymentTerms": {
+        "instalmentFrequency": "W",
+        "paymentDueDate": "2031-02-03",
+        "instalmentAmount": 10.05,
+        "lumpSum": 0.01,
+        "paymentCardRequested": "Y",
+        "parentToPay": "Y",
+        "enforcementOverride": "TSTOVR",
+        "enforcementOverrideEnforcer": 12,
+        "enforcementOverrideLjaCode": 3456
+      }
+    }
+  },
+  "apim": {
+    "status": 200,
+    "bodyResource": "hearingresulted/response.json"
+  },
+  "expected": {
+    "status": 200,
+    "apimCalls": 1
+  }
+}

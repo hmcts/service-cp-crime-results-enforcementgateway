@@ -1,0 +1,20 @@
+{
+  "description": "APIM rejects the subscription key (401, APIM's own error shape, not Libra's): 502 with libraStatus 401 and no Libra error fields",
+  "apim": {
+    "status": 401,
+    "body": {
+      "statusCode": 401,
+      "message": "Access denied due to invalid subscription key."
+    }
+  },
+  "expected": {
+    "status": 502,
+    "apimCalls": 1,
+    "error": "LIBRA_CALL_FAILED",
+    "details": {
+      "libraStatus": 401,
+      "errorCode": null,
+      "errorDescription": null
+    }
+  }
+}

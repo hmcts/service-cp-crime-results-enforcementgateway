@@ -1,6 +1,13 @@
 package uk.gov.hmcts.cp.client;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.test.json.JsonCompareMode;
+import uk.gov.hmcts.cp.config.RestClientConfig;
+import uk.gov.hmcts.cp.openapi.model.HearingResultedRequest;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.node.ObjectNode;
@@ -11,10 +18,14 @@ import uk.gov.hmcts.cp.openapi.model.HearingResultedResponse;
 import uk.gov.hmcts.cp.support.HearingResultedFixtures;
 
 import java.io.IOException;
+import java.net.ServerSocket;
 import java.math.BigDecimal;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.aMapWithSize;
+import static org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath;
 import static org.hamcrest.Matchers.not;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.http.HttpMethod.POST;
@@ -29,7 +40,12 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
+@ExtendWith(OutputCaptureExtension.class)
 class LibraClientResultHearingTest {
+
+    /** Request PII and response bank details in the fixtures, which must never be logged (FR-017). */
+    private static final String[] NEVER_LOGGED = {"Edward", "Harrison", "2002-01-10", "NH195839C", "1 High Street", "N17 6RT",
+        "10246456", "148941"};
 
     private static final String BASE_URL = "http://libra.test";
     private static final String APIM_SUBSCRIPTION_KEY = "test-subscription-key";
@@ -161,7 +177,7 @@ class LibraClientResultHearingTest {
         server.expect(requestTo(BASE_URL + "/hearingResulted")).andRespond(withSuccess(body.toString(), MediaType.APPLICATION_JSON));
 
         final HearingResultedResponse response = client().resultHearing(
-                LibraClient.JSON.treeToValue(request, uk.gov.hmcts.cp.openapi.model.HearingResultedRequest.class));
+                LibraClient.JSON.treeToValue(request, HearingResultedRequest.class));
 
         assertThat(response.getCaseUrn()).isEqualTo("E012345678");
         assertThat(response.getNowsDataItems()).isNull();
@@ -197,5 +213,149 @@ class LibraClientResultHearingTest {
                 .andRespond(withSuccess(body.getBytes(java.nio.charset.StandardCharsets.UTF_8), MediaType.TEXT_PLAIN));
 
         assertThat(client().resultHearing(HearingResultedFixtures.request()).getNowsDataItems().getAccountNumber()).isEqualTo("Llŷr-Ŵ");
+    }
+
+    // only the caseUrn and the outcome are logged, never the request or reply
+    @Test
+    void acceptedCallShouldLogTheCaseUrnOnly(final CapturedOutput output) {
+        server.expect(requestTo(BASE_URL + "/hearingResulted"))
+                .andRespond(withSuccess(HearingResultedFixtures.responseJson(), MediaType.APPLICATION_JSON));
+
+        client().resultHearing(HearingResultedFixtures.request());
+
+        assertThat(output.getAll()).contains("Libra hearingResulted (via APIM) accepted for caseUrn E012345678")
+                .doesNotContain(NEVER_LOGGED).doesNotContain(APIM_SUBSCRIPTION_KEY);
+    }
+
+    // Libra's errorDescription can quote payload values: it goes back to the workflow in the 502, but is never logged
+    @Test
+    void rejectedCallShouldLogStatusAndErrorCodeButNotTheErrorDescription(final CapturedOutput output) {
+        server.expect(requestTo(BASE_URL + "/hearingResulted")).andRespond(withStatus(BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
+                .body("{\"errorCode\":\"E400\",\"errorDescription\":\"forename Synthname is invalid\"}"));
+
+        assertThatThrownBy(() -> client().resultHearing(HearingResultedFixtures.request()))
+                .isInstanceOfSatisfying(LibraCallException.class,
+                        e -> assertThat(e.getErrorDescription()).isEqualTo("forename Synthname is invalid"));
+        assertThat(output.getAll()).contains("Libra hearingResulted (via APIM) failed for caseUrn E012345678 with HTTP 400 (E400)")
+                .doesNotContain("Synthname").doesNotContain(NEVER_LOGGED);
+    }
+
+    // a 2xx reply that isn't a HearingResultedResponse: the parser message can quote reply values, so only its class is logged
+    @Test
+    void invalidAcceptedReplyShouldNotLogTheReply(final CapturedOutput output) {
+        server.expect(requestTo(BASE_URL + "/hearingResulted"))
+                .andRespond(withSuccess("{\"caseUrn\": \"E012345678\", \"timestamp\": \"Synthsecret-not-a-date\"}", MediaType.APPLICATION_JSON));
+
+        assertThatThrownBy(() -> client().resultHearing(HearingResultedFixtures.request()))
+                .isInstanceOfSatisfying(LibraCallException.class, e -> {
+                    assertThat(e.getLibraStatus()).isEqualTo(200);
+                    assertThat(e.getErrorCode()).isEqualTo(LibraCallException.INVALID_RESPONSE);
+                    assertThat(e.getErrorDescription()).doesNotContain("Synthsecret");
+                });
+        assertThat(output.getAll()).contains("is not a HearingResultedResponse").doesNotContain("Synthsecret").doesNotContain(NEVER_LOGGED);
+    }
+
+    // CIMD-4611: nowsDataItems is required in the reply only when NOWS data was requested
+    @Test
+    void acceptedWithoutNowsDataItemsShouldBeInvalidWhenSomeWereRequested() {
+        final ObjectNode body = (ObjectNode) LibraClient.JSON.readTree(HearingResultedFixtures.responseJson());
+        body.remove("nowsDataItems");
+        server.expect(requestTo(BASE_URL + "/hearingResulted")).andRespond(withSuccess(body.toString(), MediaType.APPLICATION_JSON));
+
+        assertThat(HearingResultedFixtures.request().getNowsDataRequest().getNowsDataItems()).isNotEmpty();
+        assertThatThrownBy(() -> client().resultHearing(HearingResultedFixtures.request()))
+                .isInstanceOfSatisfying(LibraCallException.class, e -> {
+                    assertThat(e.getLibraStatus()).isEqualTo(200);
+                    assertThat(e.getErrorCode()).isEqualTo(LibraCallException.INVALID_RESPONSE);
+                    assertThat(e.getErrorDescription()).isEqualTo("response body lacks a required HearingResultedResponse field");
+                });
+    }
+
+    // CIMD-4251: absent optional blocks (paymentTerms, nowsDataRequest) and nulls are left out of what APIM receives
+    @Test
+    void absentOptionalBlocksShouldNotBeSentAsNulls() {
+        final HearingResultedRequest request = HearingResultedFixtures.request();
+        request.setPaymentTerms(null);
+        request.setNowsDataRequest(null);
+        request.setEmployerDetails(null);
+        request.getDefendantDetails().setForename(null);
+        server.expect(requestTo(BASE_URL + "/hearingResulted"))
+                .andExpect(content().string(not(containsString("null"))))
+                .andExpect(content().string(not(containsString("paymentTerms"))))
+                .andExpect(content().string(not(containsString("nowsDataRequest"))))
+                .andExpect(content().string(not(containsString("forename"))))
+                .andRespond(withSuccess(HearingResultedFixtures.responseJson().replace("\"nowsDataItems\"", "\"unused\""),
+                        MediaType.APPLICATION_JSON));
+
+        assertThat(client().resultHearing(request).getCaseUrn()).isEqualTo("E012345678");
+        server.verify();
+    }
+
+    // CIMD-4251 (Libra v0.8.0): every payment terms field reaches APIM under its v0.8.0 name and value
+    @Test
+    void fullPaymentTermsShouldBeSentUnderTheirV080Names() {
+        final ObjectNode json = (ObjectNode) LibraClient.JSON.readTree(HearingResultedFixtures.requestJson());
+        final String paymentTerms = "{\"instalmentFrequency\":\"M\",\"paymentDueDate\":\"2031-02-03\",\"instalmentAmount\":31.29,"
+                + "\"lumpSum\":2500.37,\"paymentCardRequested\":\"Y\",\"parentToPay\":\"Y\",\"enforcementOverride\":\"TSTOVR\","
+                + "\"enforcementOverrideEnforcer\":12,\"enforcementOverrideLjaCode\":3456}";
+        json.set("paymentTerms", LibraClient.JSON.readTree(paymentTerms));
+        server.expect(requestTo(BASE_URL + "/hearingResulted"))
+                .andExpect(jsonPath("$.paymentTerms")
+                        .value(aMapWithSize(9)))
+                // LENIENT: nowsDataItems is a set, sent in any order; the size check above rules out extra paymentTerms fields
+                .andExpect(content().json(json.toString(), JsonCompareMode.LENIENT))
+                .andExpect(content().string(not(containsString("\"paymentTerms\":\"")))) // no pre-v0.6.0 field name
+                .andRespond(withSuccess(HearingResultedFixtures.responseJson(), MediaType.APPLICATION_JSON));
+
+        client().resultHearing(LibraClient.JSON.treeToValue(json, HearingResultedRequest.class));
+        server.verify();
+    }
+
+    // a real refused connection (nothing listening), through the production Libra RestClient builder
+    @Test
+    void connectionRefusedShouldBeNoResponseAndLogTheExceptionClassOnly(final CapturedOutput output)
+            throws IOException {
+        final int closedPort;
+        try (ServerSocket socket = new ServerSocket(0)) {
+            closedPort = socket.getLocalPort();
+        }
+        final LibraClient client = new LibraClient(new RestClientConfig().libraRestClientBuilder(1000, 1000),
+                "http://localhost:" + closedPort, APIM_SUBSCRIPTION_KEY);
+
+        assertThatThrownBy(() -> client.resultHearing(HearingResultedFixtures.request()))
+                .isInstanceOfSatisfying(LibraCallException.class, e -> {
+                    assertThat(e.getLibraStatus()).isNull();
+                    assertThat(e.getErrorCode()).isNull();
+                    assertThat(e.getMessage()).isEqualTo("Libra hearing-result call failed (no response)");
+                });
+        assertThat(output.getAll()).contains("Libra hearingResulted (via APIM) got no response for caseUrn E012345678: ResourceAccessException")
+                .doesNotContain("Connection refused").doesNotContain(NEVER_LOGGED)
+                .doesNotContain("at uk.gov.hmcts.cp.client.LibraClient.resultHearing");
+    }
+
+    // LibraCallException.fromResponse: Libra's error JSON is best effort; anything else keeps the status only
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {" ", "[1,2]", "\"text\"", "{\"errorCode\":null}", "{\"other\":\"x\"}", "{broken"})
+    void errorBodyWithoutLibraErrorFieldsShouldKeepTheStatusOnly(final String body) {
+        final LibraCallException e = LibraCallException.fromResponse(503, body);
+
+        assertThat(e.getLibraStatus()).isEqualTo(503);
+        assertThat(e.getErrorCode()).isNull();
+        assertThat(e.getErrorDescription()).isNull();
+        assertThat(e.getMessage()).isEqualTo("Libra hearing-result call failed with HTTP 503");
+    }
+
+    @Test
+    void serviceUnavailableShouldCarryLibraErrorFields() {
+        server.expect(requestTo(BASE_URL + "/hearingResulted")).andRespond(withStatus(SERVICE_UNAVAILABLE)
+                .contentType(MediaType.APPLICATION_JSON).body("{\"errorCode\":\"E503\",\"errorDescription\":\"GoB unavailable\"}"));
+
+        assertThatThrownBy(() -> client().resultHearing(HearingResultedFixtures.request()))
+                .isInstanceOfSatisfying(LibraCallException.class, e -> {
+                    assertThat(e.getLibraStatus()).isEqualTo(503);
+                    assertThat(e.getErrorCode()).isEqualTo("E503");
+                    assertThat(e.getErrorDescription()).isEqualTo("GoB unavailable");
+                });
     }
 }

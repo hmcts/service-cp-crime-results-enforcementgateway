@@ -1,0 +1,17 @@
+{
+  "description": "APIM 404 with a plain-text body that isn't Libra's JSON (operation not found): 502 with libraStatus 404 and no Libra error fields",
+  "apim": {
+    "status": 404,
+    "bodyText": "Resource not found"
+  },
+  "expected": {
+    "status": 502,
+    "apimCalls": 1,
+    "error": "LIBRA_CALL_FAILED",
+    "details": {
+      "libraStatus": 404,
+      "errorCode": null,
+      "errorDescription": null
+    }
+  }
+}
