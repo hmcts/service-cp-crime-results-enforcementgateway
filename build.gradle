@@ -56,8 +56,6 @@ dependencies {
   // Validates responses against this service's own contract in the API jar (workflow research.md R25)
   testImplementation 'com.networknt:json-schema-validator:1.5.9'
   testImplementation 'com.fasterxml.jackson.dataformat:jackson-dataformat-yaml'
-  // Embedded Artemis broker: JMS end-to-end integration tests with the real listeners (workflow research.md R25)
-  testImplementation 'org.apache.artemis:artemis-jakarta-server'
   testImplementation('org.springframework.boot:spring-boot-starter-test') {
     exclude group: 'junit', module: 'junit'
     exclude group: 'org.junit.vintage', module: 'junit-vintage-engine'
@@ -71,13 +69,4 @@ dependencies {
   // Security: pin transitive tomcat-embed-core to patched version (CVE-2026-41293, -43512, et al.)
   // Brought in transitively via spring-boot-starter-web; >=11.0.0-M1,<11.0.22 are vulnerable
   implementation 'org.apache.tomcat.embed:tomcat-embed-core:11.0.27'
-
-  // --- Messaging: durable subscription to the CP 'public.event' Artemis topic (connectivity logging) ---
-  implementation 'org.springframework.boot:spring-boot-starter-artemis'
-}
-
-// Guard against legacy javax.jms on the classpath alongside Spring Boot 4's jakarta.jms.
-configurations.all {
-  exclude group: 'javax.jms', module: 'javax.jms-api'
-  exclude group: 'org.apache.activemq', module: 'artemis-jms-client'
 }

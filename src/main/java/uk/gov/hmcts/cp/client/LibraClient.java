@@ -13,7 +13,7 @@ import org.springframework.web.client.RestClientException;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.json.JsonMapper;
-import uk.gov.hmcts.cp.dto.ConfirmedHearing;
+import uk.gov.hmcts.cp.openapi.model.ConfirmedHearing;
 import uk.gov.hmcts.cp.openapi.model.HearingResultedRequest;
 import uk.gov.hmcts.cp.openapi.model.HearingResultedResponse;
 
@@ -59,12 +59,17 @@ public class LibraClient {
     }
 
     /**
-     * Returns true if APIM accepted the callback (any 2xx) for onward delivery to Libra, false otherwise; never
-     * throws. A 3xx is not followed and counts as a failure. Only the caseUrn and the HTTP status (or the
-     * exception class) are logged, never the error body, which can echo payload values (constitution IV).
+     * {@code POST /confirmedHearing} from the workflow (feature 007, research R7): forwards the confirmation to APIM
+     * ({@code libra-confirmedhearing}, onward to Libra) unchanged. Any 2xx is accepted; a 3xx is not followed and counts
+     * as a failure. Only the caseUrn and the HTTP status (or the exception class) are logged, never the error body,
+     * which can echo payload values (constitution IV). The call and its log lines are the ones the gateway's own listener
+     * made before the flow moved to the workflow; unlike then, a failure is thrown instead of returned as {@code false},
+     * like {@link #resultHearing}.
+     *
+     * @throws LibraCallException on a non-2xx response ({@code libraStatus} set) or when no response was received, so the
+     *                            endpoint answers 502 as {@code /hearingResulted} does
      */
-    public boolean confirmHearing(final ConfirmedHearing confirmedHearing) {
-        boolean accepted = false;
+    public void confirmHearing(final ConfirmedHearing confirmedHearing) {
         try {
             final ResponseEntity<Void> reply = restClient.post()
                     .uri("/confirmedHearing")
@@ -76,23 +81,23 @@ public class LibraClient {
                         throw new LibraCallException(res.getStatusCode().value(), null, null, null);
                     })
                     .toBodilessEntity();
-            accepted = true;
             log.info("Libra confirmedHearing callback (via APIM) accepted for caseUrn {} (HTTP {})",
-                    confirmedHearing.caseUrn(), reply.getStatusCode().value());
+                    confirmedHearing.getCaseUrn(), reply.getStatusCode().value());
         } catch (final LibraCallException e) {
             log.error("Libra confirmedHearing callback (via APIM) failed for caseUrn {} with HTTP {}",
-                    confirmedHearing.caseUrn(), e.getLibraStatus());
+                    confirmedHearing.getCaseUrn(), e.getLibraStatus());
+            throw e;
         } catch (final RestClientException e) {
             log.error("Libra confirmedHearing callback (via APIM) failed for caseUrn {}: {}",
-                    confirmedHearing.caseUrn(), e.getClass().getSimpleName());
+                    confirmedHearing.getCaseUrn(), e.getClass().getSimpleName());
+            throw LibraCallException.noResponse(e);
         }
-        return accepted;
     }
 
     /**
      * Forwards the hearing result to APIM ({@code libra-hearingresulted}, onward to Libra
      * {@code POST /hearing/result}) and returns Libra's response body unchanged. Unlike
-     * {@link #confirmHearing}, failures are not swallowed: the caller needs Libra's status.
+     * {@link #confirmHearing}, Libra's response body is returned to the caller.
      * Only {@code caseUrn} and the outcome are logged. The payloads carry PII (FR-017).
      *
      * @throws LibraCallException on a non-2xx response ({@code libraStatus} set) or when no response was received

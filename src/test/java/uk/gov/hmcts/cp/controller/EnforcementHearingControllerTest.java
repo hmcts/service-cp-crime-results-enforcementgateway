@@ -13,17 +13,20 @@ import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.node.ObjectNode;
 import uk.gov.hmcts.cp.client.LibraCallException;
 import uk.gov.hmcts.cp.client.LibraClient;
+import uk.gov.hmcts.cp.openapi.model.ConfirmedHearing;
 import uk.gov.hmcts.cp.openapi.model.HearingResultedRequest;
 import uk.gov.hmcts.cp.openapi.model.HearingResultedResponse;
 import uk.gov.hmcts.cp.support.HearingResultedFixtures;
 import uk.gov.hmcts.cp.support.OwnContract;
 
 import java.io.IOException;
+import java.time.LocalDate;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -32,9 +35,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@WebMvcTest(HearingResultedController.class)
+@WebMvcTest(EnforcementHearingController.class)
 @SuppressWarnings("PMD.UnitTestShouldIncludeAssert") // MockMvc andExpect() calls are assertions
-class HearingResultedControllerTest {
+class EnforcementHearingControllerTest {
 
     @Autowired
     private MockMvc mockMvc;
@@ -102,11 +105,39 @@ class HearingResultedControllerTest {
         verifyNoInteractions(libraClient);
     }
 
+    // ---- Feature 007: POST /confirmedHearing is now exposed as a pure forward (research R7) ----
+
+    private static final String CONFIRMED_HEARING_JSON =
+            "{\"caseUrn\":\"E012345678\",\"courtHearingLocation\":\"B01LY00\",\"dateOfHearing\":\"2026-05-03\",\"timeOfHearing\":\"10:00\"}";
+
     @Test
-    void confirmedHearingShouldNotBeExposed() throws Exception {
+    void confirmedHearingShouldBeForwardedUnchangedAndAnswer200() throws Exception {
+        mockMvc.perform(post("/confirmedHearing").contentType(MediaType.APPLICATION_JSON).content(CONFIRMED_HEARING_JSON))
+                .andExpect(status().isOk());
+
+        final ArgumentCaptor<ConfirmedHearing> sent = ArgumentCaptor.forClass(ConfirmedHearing.class);
+        verify(libraClient).confirmHearing(sent.capture());
+        assertThat(sent.getValue()).isEqualTo(new ConfirmedHearing().caseUrn("E012345678").courtHearingLocation("B01LY00")
+                .dateOfHearing(LocalDate.parse("2026-05-03")).timeOfHearing("10:00"));
+    }
+
+    @Test
+    void confirmedHearingWithAMissingFieldShouldReturn400WithoutCallingLibra() throws Exception {
         mockMvc.perform(post("/confirmedHearing").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"caseUrn\":\"E012345678\",\"courtHearingLocation\":\"B01LY00\",\"dateOfHearing\":\"2026-05-03\",\"timeOfHearing\":\"10:00\"}"))
-                .andExpect(status().isNotImplemented());
+                        .content(CONFIRMED_HEARING_JSON.replace("\"caseUrn\":\"E012345678\",", "")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("INVALID_PAYLOAD"));
+        verifyNoInteractions(libraClient);
+    }
+
+    @Test
+    void confirmedHearingLibraFailureShouldPropagateToTheHandlerAs502() throws Exception {
+        doThrow(new LibraCallException(500, null, null, null)).when(libraClient).confirmHearing(any());
+
+        mockMvc.perform(post("/confirmedHearing").contentType(MediaType.APPLICATION_JSON).content(CONFIRMED_HEARING_JSON))
+                .andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.error").value("LIBRA_CALL_FAILED"))
+                .andExpect(jsonPath("$.details.libraStatus").value(500));
     }
 
     // the 400 body is the fixed contract error: no field names, values or parser messages from the request (FR-017)

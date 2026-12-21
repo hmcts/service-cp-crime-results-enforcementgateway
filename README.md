@@ -5,16 +5,20 @@
 A Common Platform (CP) Spring Boot service that owns the **outbound integration from CP to the
 Libra/GoB enforcement system for court hearings**.
 
-When an enforcement case is allocated to a court hearing — or an existing allocation is amended — this
-service keeps Libra (GoB) in sync with the confirmed hearing details:
+It is a thin connection point (constitution Principle I): it validates a request from
+`service-cp-crime-results-enforcementworkflow` against its contract, forwards it unchanged to Libra (GoB) via Azure
+APIM, and answers with Libra's outcome. It holds no business rules and stores nothing.
 
-- **Hearing confirmation:** on allocation, POST a `confirmedHearing` payload
-  (`caseUrn`, `courtHearingLocation`, `dateOfHearing`, `timeOfHearing`) to Libra via APIM.
-- **Hearing updates:** on any amendment to an allocated enforcement hearing, re-POST the latest
-  `confirmedHearing` snapshot.
+- **Hearing confirmation — `POST /confirmedHearing`** (feature 007, CIMD-4531): the workflow sends one `ConfirmedHearing`
+  (`caseUrn`, `courtHearingLocation`, `dateOfHearing`, `timeOfHearing`) per enforcement case when Listing confirms or
+  changes a hearing; the gateway forwards it to APIM (`libra-confirmedhearing`) and answers 200, or 502
+  `LIBRA_CALL_FAILED` when Libra fails or does not answer.
+- **Hearing result — `POST /hearingResulted`** (CIMD-4246): below.
 
-It is **event-driven**: it subscribes to CP listing public events (`public.listing.hearing-confirmed`
-/ `public.listing.hearing-updated`), filters to enforcement cases, enriches, maps, and calls Libra.
+Until feature 007 the gateway itself listened for Listing's `hearing-confirmed` / `hearing-updated` events and decided
+which hearings to confirm. That logic now lives in the workflow (its hearing confirmed intake, which reuses this
+service's former durable subscription), so the gateway has no event listener, no broker connection and no Progression
+or Reference Data calls.
 
 > Owned by the **cp-case-ingestion-and-material** team. This service is the strangler-fig successor for
 > the CP↔Libra/GoB enforcement integration currently in the legacy WildFly context
@@ -25,25 +29,9 @@ API contract: [`api-cp-crime-results-enforcementgateway`](https://github.com/hmc
 
 Created from the HMCTS template
 [`service-hmcts-crime-springboot-template`](https://github.com/hmcts/service-hmcts-crime-springboot-template).
-The domain implementation is built: `HearingAllocationEventListener` consumes
-`hearing-confirmed`/`hearing-updated`, `EnforcementHearingConfirmationService` enriches each case via
-`ProsecutionCaseClient` (Progression's query-api) and filters to Enforcement-typed cases, and
-`LibraClient` POSTs the mapped `confirmedHearing` payload to Libra via Azure APIM
-(`cp.libra.apim-base-url`/`cp.libra.apim-subscription-key`, see `application.yaml`). Several
-environment-specific values (Libra/APIM base URL and subscription key for prod, Progression's
-query-api base URL, the `PROGRESSION_CJSCPPUID`/`REFERENCEDATA_CJSCPPUID` system users, and which deploy repo this service onboards into) are still
-outstanding - see open item 9 in the workflow repo's `specs/001-cimd-4246-hearing-resulted-to-libra/research.md`.
-
-The JMS listener (and so the whole confirmedHearing flow) runs only under the `docker` Spring profile: a
-deployment must set `SPRING_PROFILES_ACTIVE=docker`, or the service starts without consuming any events.
-The listener is also **off by default**: it starts only when `ARTEMIS_LISTENER_ENABLED=true` is set. Unset (or
-`false`), the service is **passive**: it runs, but the listener never starts, creates no subscription on `public.event`,
-consumes no events and calls nothing (`PassiveDeploymentIntegrationTest`). So an environment that should process
-events (STE, SIT) sets `ARTEMIS_LISTENER_ENABLED: "true"` in its own cpp-aks-deploy values file, never in the shared
-one; production sets `"false"` explicitly. Running locally with the `docker` profile also needs
-`ARTEMIS_LISTENER_ENABLED=true` to consume events. When the listener runs, the service refuses to start unless
-`PROGRESSION_CJSCPPUID` and `REFERENCEDATA_CJSCPPUID` are real System Users ids (set, a UUID, not all zeros). At startup it logs one line beginning `Effective configuration.`
-with `hearingAllocationListener=on|off` and the hosts it uses (`StartupPropertiesValidator`).
+Libra is reached through Azure APIM (`cp.libra.apim-base-url` / `cp.libra.apim-subscription-key`, see
+`application.yaml`). At startup the service logs one line beginning `Effective configuration.` with the APIM host
+(`StartupPropertiesValidator`).
 
 ## Hearing result to Libra — `POST /hearingResulted` (CIMD-4246)
 
@@ -52,8 +40,8 @@ The gateway now also has a synchronous **inbound** endpoint, `POST /hearingResul
 outbound connection point:
 
 - **Contract**: `postHearingResulted` in `api-cp-crime-results-enforcementgateway`. The generated
-  `EnforcementHearingApi` is implemented by `HearingResultedController`. Request and response schemas are
-  copied from Libra Gateway Hearing Event API v0.4.0.
+  `EnforcementHearingApi` is implemented by `EnforcementHearingController` (both `/hearingResulted` and
+  `/confirmedHearing`). Request and response schemas are copied from Libra Gateway Hearing Event API v0.4.0.
 - **Flow**: validate against the contract → `LibraClient.resultHearing` → Azure APIM
   (`cppi-v4`, operation `libra-hearingresulted`, `Ocp-Apim-Subscription-Key`) → Libra `POST /hearing/result`.
   Libra's `HearingResultedResponse` is returned **semantically unchanged**: null fields are left out, unknown
@@ -101,29 +89,10 @@ gradle test       # unit and integration tests only
 
 ### Integration test scenarios
 
-The integration tests need no external services. Listing events are published on `public.event` to an
-embedded Artemis broker and consumed by the real listeners (`docker` profile), and `POST /hearingResulted`
-is called through MockMvc. One WireMock server stands in for both APIM and the Progression query API.
-`JmsListenersIntegrationTest` checks that every listener connects (each durable listener has its own
-client id: `HearingAllocationJmsConfig`), that `hearing-listed` isn't consumed by the allocation listener,
-and that a malformed message doesn't stop the next one. Most cases are data-driven: **add a folder, not
+The integration tests need no external services: `POST /hearingResulted` and `POST /confirmedHearing` are called
+through MockMvc, and WireMock stands in for APIM. Most `/hearingResulted` cases are data-driven: **add a folder, not
 test code**. Folders run in name order, and an unknown field in a `scenario.json` fails the test.
-
-**`src/test/resources/scenarios/hearing-confirmed/<NN-name>/scenario.json`** (the confirmedHearing flow)
-
-| Field | Meaning |
-|---|---|
-| `description` | What the scenario proves |
-| `cppName` | Optional; default `public.listing.hearing-confirmed` |
-| `event` | The message body as Listing publishes it (`confirmedHearing` or `updatedHearing` wrapper) |
-| `progression` | Case id → `{"ouCode", "caseUrn"}`, or `{"status": N, "body"?}`. Unlisted ids answer 404 |
-| `apim` | Optional `{"status", "delayMs", "body"}` for every callback; default 200 |
-| `expected.callbacks` | The exact `ConfirmedHearing` bodies APIM must receive, in order (`[]` = none) |
-| `expected.logMustNotContain` | Optional text that must not be logged |
-
-Every callback is also validated against the contract's `ConfirmedHearing` and must carry the
-subscription key. Scenarios that expect no callback are safe: the runner waits for a marker event
-published after the scenario's, so the scenario's own message is known to have been processed.
+`ConfirmedHearingGatewayIntegrationTest` covers the forward (200, 202, 400, 415, 502, no answer, no retry).
 
 **`src/test/resources/scenarios/hearing-resulted/<NN-name>/scenario.json`** (`POST /hearingResulted`)
 
