@@ -5,19 +5,6 @@ spring:
     # HTTP responses leave out nulls, so a Libra reply passed back by POST /hearingResulted doesn't gain
     # "field": null entries Libra never sent (the Libra schemas are not nullable). Serialisation only.
     default-property-inclusion: non_null
-  artemis:
-    mode: native
-    broker-url: ${ARTEMIS_BROKER_URL:tcp://localhost:61616}
-    user: ${ARTEMIS_USER:admin}
-    password: ${ARTEMIS_PASSWORD:admin}
-  jms:
-    pub-sub-domain: true                 # public.event is a multicast topic
-    subscription-durable: true           # durable: events queued while down are still delivered
-    client-id: service-cp-crime-results-enforcementgateway
-    listener:
-      # Off unless an environment turns it on: ARTEMIS_LISTENER_ENABLED=true (and the 'docker' profile, which loads the
-      # listener). Unset means passive: no subscription on public.event, no event consumed, nothing called.
-      auto-startup: ${ARTEMIS_LISTENER_ENABLED:false}
 
 server:
   port: ${SERVER_PORT:8082}
@@ -43,58 +30,12 @@ management:
     health:
       probes:
         enabled: true   # enables liveness / readiness groups
-  health:
-    jms:
-      # The Artemis starter auto-registers a JMS health indicator that opens a broker connection
-      # on every /actuator/health call. Disabled: connectivity is proven via the listener log, and
-      # we don't want the aggregate health (or a broker outage) to flap the service. Probe groups
-      # (liveness/readiness) don't include it anyway.
-      enabled: false
 
 logging:
   level:
     root: INFO
 
-# CP public-event consumption (active only under the 'docker' profile): one durable, selector-filtered
-# subscription for the Libra confirmedHearing flow (hearing-listed deliberately excluded - not related to it).
 cp:
-  messaging:
-    public-event-topic: public.event
-    # own JMS client id; with the subscription name it identifies the durable subscription on the broker, so don't change
-    # either (HearingAllocationJmsConfig)
-    hearing-allocation-client-id: service-cp-crime-results-enforcementgateway.hearing-allocation
-    hearing-allocation-subscription-name: service-cp-crime-results-enforcementgateway.hearing-allocation
-    hearing-allocation-selector: "CPPNAME IN ('public.listing.hearing-confirmed','public.listing.hearing-updated')"
-  progression:
-    query-api:
-      # TBC: replace with the real Progression query-api base URL for the target environment.
-      # Checked (2026-09-08) whether the two other new cp-crime-* siblings (service-cp-crime-
-      # results-pcr, service-cp-crime-results-nows) already have a real value to borrow - no:
-      # both use the same kind of placeholder (their shared CP_BACKEND_URL env var, fronting
-      # both results-query-api and referencedata-query-api under one base host), defaulting to
-      # http://localhost:8081, with no environment-specific value committed in either repo or
-      # findable anywhere in cpp-aks-deploy. Confirms this is genuinely unset across the whole
-      # family, not something already answered elsewhere.
-      # Progression context host only; ProsecutionCaseClient appends /progression-query-api/query/api/rest/progression/...
-      base-url: ${PROGRESSION_URL:http://localhost:8080}
-      # Same CJSCPPUID + Accept-vendor-header convention service-cp-crime-results-pcr already uses
-      # calling the sibling results-query-api/referencedata-query-api - no bearer token/API key
-      # involved. Placeholder system-user UUID until a real value is confirmed - checked
-      # (2026-09-08): both service-cp-crime-results-pcr and service-cp-crime-results-nows use
-      # this identical all-zeros placeholder too, with no real value set anywhere - confirms this
-      # is the right config shape, just still waiting on a real value from whoever owns it.
-      # Progression's own system user - configured separately per context, as the values may differ
-      cjscppuid: ${PROGRESSION_CJSCPPUID:00000000-0000-0000-0000-000000000000}
-  referencedata:
-    query-api:
-      # Resolves the allocated courtroom's OU code (e.g. B01LY01) for confirmedHearing's
-      # courtHearingLocation - the same police-opt-courtroom-mappings lookup Progression's
-      # transformCourtCentre does on this event. In an environment this is the stack's internal
-      # ingress host, like PROGRESSION_URL (host only, set per environment in the deployment config;
-      # ReferenceDataClient appends /referencedata-query-api/query/api/rest/referencedata/...)
-      base-url: ${REFERENCEDATA_URL:http://localhost:8080}
-      # Reference Data's own system user - deliberately not shared with Progression's (it may differ)
-      cjscppuid: ${REFERENCEDATA_CJSCPPUID:00000000-0000-0000-0000-000000000000}
   libra:
     # This service never calls Libra directly - it POSTs to Azure APIM, which forwards the
     # same confirmedHearing payload on to Libra. Named "apim-base-url", not just "base-url"
@@ -140,15 +81,3 @@ cp:
     # Timeout budget (workflow research.md R20): APIM forward 35s < this read 40s; this total 45s < workflow read 50s.
     connect-timeout-ms: ${LIBRA_CONNECT_TIMEOUT_MS:5000}
     read-timeout-ms: ${LIBRA_READ_TIMEOUT_MS:40000}
-  enforcement:
-    # Confirmed by BA 2026-08-28: the Enforcement prosecuting-authority OUCODE, shared by both
-    # the "Enforcement" and "Enforcement (Auto)" rota business types (single-date vs date-range
-    # submissions use the same prosecuting authority).
-    authority-code: ${ENFORCEMENT_AUTHORITY_CODE:GAPGD00}
-  http-client:
-    # Applies to the Progression call only - the Libra/APIM call has its own timeouts, see
-    # cp.libra.connect-timeout-ms / read-timeout-ms above. Prevents a hung call from stalling the JMS listener thread
-    # indefinitely. No formal SLA agreed with Progression yet - per your steer (2026-09-08),
-    # using 10s for both connect and read as the working value for now.
-    connect-timeout-ms: ${HTTP_CLIENT_CONNECT_TIMEOUT_MS:10000}
-    read-timeout-ms: ${HTTP_CLIENT_READ_TIMEOUT_MS:10000}

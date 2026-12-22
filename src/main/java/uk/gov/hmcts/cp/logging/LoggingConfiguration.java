@@ -4,7 +4,10 @@ import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
-/** Scopes {@link HearingResultedTrafficLoggingFilter} to the {@code HearingResultedController} endpoint only. */
+/**
+ * Scopes {@link HearingResultedTrafficLoggingFilter} to the {@code POST /hearingResulted} endpoint of
+ * {@code EnforcementHearingController} only.
+ */
 @Configuration
 public class LoggingConfiguration {
 
