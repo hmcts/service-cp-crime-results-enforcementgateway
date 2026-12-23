@@ -29,7 +29,7 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 /**
  * {@code confirmHearing} (feature 007, research R7): the same call, JSON, subscription key and log lines as when the
  * gateway's own listener used it, but a failure is now thrown instead of returned as {@code false}, so
- * {@code POST /confirmedHearing} answers 502. Same cases as before: accepted, Libra failure, redirect, error body not
+ * {@code POST /confirmedHearing} answers per failure kind (workflow feature 008). Same cases as before: accepted, Libra failure, redirect, error body not
  * logged, transport failure.
  */
 @ExtendWith(OutputCaptureExtension.class)
@@ -105,5 +105,54 @@ class LibraClientTest {
                 .doesNotContain("Connection refused")
                 .doesNotContain("at uk.gov.hmcts.cp.client.LibraClient.confirmHearing")
                 .doesNotContain("B01LY", "2026-07-15");
+    }
+
+    // ---- Workflow feature 008 (CIMD-4635, research R2; tasks T056): the failure kind confirmHearing throws ----
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"500,NOT_DELIVERED", "503,NOT_DELIVERED", "502,NOT_DELIVERED", "429,NOT_DELIVERED",
+        "504,OUTCOME_UNKNOWN", "400,REJECTED",
+        "401,REJECTED", "404,REJECTED", "302,REJECTED"})
+    void eachLibraStatusShouldHaveItsFailureKind(final int status, final LibraCallException.Kind kind) {
+        server.expect(requestTo(BASE_URL + "/confirmedHearing"))
+                .andRespond(withStatus(org.springframework.http.HttpStatusCode.valueOf(status)));
+
+        assertThatThrownBy(() -> client.confirmHearing(CONFIRMED_HEARING)).isInstanceOfSatisfying(LibraCallException.class, e -> {
+            assertThat(e.getKind()).isEqualTo(kind);
+            assertThat(e.getLibraStatus()).isEqualTo(status);
+        });
+    }
+
+    // the connection was never opened: Libra certainly did not get it
+    @Test
+    void aRefusedConnectionShouldBeNotDelivered() {
+        server.expect(requestTo(BASE_URL + "/confirmedHearing")).andRespond(request -> {
+            throw new java.net.ConnectException("Connection refused");
+        });
+
+        assertThatThrownBy(() -> client.confirmHearing(CONFIRMED_HEARING)).isInstanceOfSatisfying(LibraCallException.class,
+                e -> assertThat(e.getKind()).isEqualTo(LibraCallException.Kind.NOT_DELIVERED));
+    }
+
+    // no answer after sending: Libra may have it
+    @Test
+    void aReadTimeoutShouldBeOutcomeUnknown() {
+        server.expect(requestTo(BASE_URL + "/confirmedHearing")).andRespond(request -> {
+            throw new java.net.SocketTimeoutException("Read timed out");
+        });
+
+        assertThatThrownBy(() -> client.confirmHearing(CONFIRMED_HEARING)).isInstanceOfSatisfying(LibraCallException.class,
+                e -> assertThat(e.getKind()).isEqualTo(LibraCallException.Kind.OUTCOME_UNKNOWN));
+    }
+
+    // a TLS handshake failure comes before the request is written: not delivered
+    @Test
+    void aFailedTlsHandshakeShouldBeNotDelivered() {
+        server.expect(requestTo(BASE_URL + "/confirmedHearing")).andRespond(request -> {
+            throw new javax.net.ssl.SSLHandshakeException("handshake failed");
+        });
+
+        assertThatThrownBy(() -> client.confirmHearing(CONFIRMED_HEARING)).isInstanceOfSatisfying(LibraCallException.class,
+                e -> assertThat(e.getKind()).isEqualTo(LibraCallException.Kind.NOT_DELIVERED));
     }
 }

@@ -26,8 +26,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * {@code POST /hearingResulted} when nothing listens at the APIM address (connection refused): 502
- * {@code LIBRA_CALL_FAILED} with {@code libraStatus} null (no response, outcome unknown), a contract-valid
+ * {@code POST /hearingResulted} when nothing listens at the APIM address (connection refused): 503
+ * {@code LIBRA_NOT_DELIVERED} (workflow feature 008, CIMD-4635: the connection was never opened, so Libra certainly did
+ * not get it and the workflow may retry) with {@code libraStatus} null (no response), a contract-valid
  * {@code ErrorResponse}, and no PII, exception message or stack trace in the log.
  */
 @SpringBootTest
@@ -49,11 +50,11 @@ class HearingResultedApimUnreachableIntegrationTest {
     }
 
     @Test
-    void connectionRefusedShouldBecome502WithoutLibraStatus(final CapturedOutput output) throws Exception {
+    void connectionRefusedShouldBecome503NotDeliveredWithoutLibraStatus(final CapturedOutput output) throws Exception {
         final String body = mockMvc.perform(post("/hearingResulted").contentType(MediaType.APPLICATION_JSON)
                         .content(HearingResultedFixtures.requestJson()))
-                .andExpect(status().isBadGateway())
-                .andExpect(jsonPath("$.error").value("LIBRA_CALL_FAILED"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error").value("LIBRA_NOT_DELIVERED"))
                 .andExpect(jsonPath("$.message").value("Libra hearing-result call failed (no response)"))
                 .andExpect(jsonPath("$.details", hasKey("libraStatus")))
                 .andExpect(jsonPath("$.details.libraStatus").value(nullValue()))
@@ -65,6 +66,17 @@ class HearingResultedApimUnreachableIntegrationTest {
                 .contains("Libra hearingResulted (via APIM) got no response for caseUrn E012345678: ResourceAccessException")
                 .doesNotContain("Connection refused")
                 .doesNotContain("Edward", "Harrison", "2002-01-10", "NH195839C", "1 High Street", "N17 6RT");
+    }
+
+    // workflow feature 008 (tasks T057): the confirmed-hearing forward answers the same way when APIM cannot be reached
+    @Test
+    void confirmedHearingWithApimUnreachableShouldBecome503NotDelivered() throws Exception {
+        mockMvc.perform(post("/confirmedHearing").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"caseUrn\":\"12GD3456789\",\"courtHearingLocation\":\"B01LY00\",\"dateOfHearing\":\"2026-07-15\","
+                                + "\"timeOfHearing\":\"10:00\"}"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error").value("LIBRA_NOT_DELIVERED"))
+                .andExpect(jsonPath("$.details.libraStatus").value(nullValue()));
     }
 
     /** A local port with nothing listening on it. */

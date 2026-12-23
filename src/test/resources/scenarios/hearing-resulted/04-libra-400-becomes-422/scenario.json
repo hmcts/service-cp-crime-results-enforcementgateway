@@ -1,5 +1,5 @@
 {
-  "description": "Libra 400 (rejected the payload): 502 with Libra's status and error fields",
+  "description": "Libra 400 (rejected the payload): 422 with Libra's status and error fields",
   "apim": {
     "status": 400,
     "body": {
@@ -8,9 +8,9 @@
     }
   },
   "expected": {
-    "status": 502,
+    "status": 422,
     "apimCalls": 1,
-    "error": "LIBRA_CALL_FAILED",
+    "error": "LIBRA_REJECTED",
     "details": {
       "libraStatus": 400,
       "errorCode": "E400",

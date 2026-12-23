@@ -66,8 +66,8 @@ public class LibraClient {
      * made before the flow moved to the workflow; unlike then, a failure is thrown instead of returned as {@code false},
      * like {@link #resultHearing}.
      *
-     * @throws LibraCallException on a non-2xx response ({@code libraStatus} set) or when no response was received, so the
-     *                            endpoint answers 502 as {@code /hearingResulted} does
+     * @throws LibraCallException on a non-2xx response ({@code libraStatus} set) or when no response was received, with
+     *                            its failure kind, so the endpoint answers as {@code /hearingResulted} does
      */
     public void confirmHearing(final ConfirmedHearing confirmedHearing) {
         try {
@@ -78,7 +78,8 @@ public class LibraClient {
                     .body(confirmedHearing)
                     .retrieve()
                     .onStatus(status -> !status.is2xxSuccessful(), (req, res) -> {
-                        throw new LibraCallException(res.getStatusCode().value(), null, null, null);
+                        final int status = res.getStatusCode().value();
+                        throw new LibraCallException(status, null, null, LibraCallException.kindOfStatus(status), null);
                     })
                     .toBodilessEntity();
             log.info("Libra confirmedHearing callback (via APIM) accepted for caseUrn {} (HTTP {})",

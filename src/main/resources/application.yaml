@@ -36,6 +36,11 @@ logging:
     root: INFO
 
 cp:
+  enforcement:
+    # Umbrella enforcement feature flag (workflow feature 008, FR-028; ADR-007, Proposed): all CCT-1222 enforcement
+    # logic, off by default. While off, /hearingResulted and /confirmedHearing answer 503 ENFORCEMENT_DISABLED and call
+    # nothing. "true" in STE only until go-live.
+    enabled: ${ENFORCEMENT_ENABLED:false}
   libra:
     # This service never calls Libra directly - it POSTs to Azure APIM, which forwards the
     # same confirmedHearing payload on to Libra. Named "apim-base-url", not just "base-url"

@@ -6,7 +6,7 @@
   "expected": {
     "status": 502,
     "apimCalls": 1,
-    "error": "LIBRA_CALL_FAILED",
+    "error": "LIBRA_INVALID_RESPONSE",
     "details": {
       "libraStatus": 200,
       "errorCode": "INVALID_RESPONSE"
