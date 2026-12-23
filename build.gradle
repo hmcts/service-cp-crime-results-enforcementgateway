@@ -32,11 +32,11 @@ configurations {
 // Sadly, dependabot does not track dependencies in the apply-from files
 dependencies {
   // Api spec: this service's own contract (generated EnforcementHearingApi + HearingResulted models).
-  // Draft published from api-cp-crime-results-enforcementgateway team/CCT-1222-V2 (merge 0d0af98, PR #50: CIMD-4251,
-  // Libra v0.8.0 alignment). Replace with a fixed X.Y.Z release before a release build: validateApiSpecVersions
+  // Draft published from api-cp-crime-results-enforcementgateway team/CCT-1222-V2 (merge 8c4b55b, PR #59: CIMD-4531
+  // 0.3.0 failure responses, ENFORCEMENT_DISABLED, ErrorResponse error and message required). Replace with a fixed X.Y.Z release before a release build: validateApiSpecVersions
   // rejects draft versions.
-  implementation('uk.gov.hmcts.cp:api-cp-crime-results-enforcementgateway:0.0.0-0d0af98')
-  apiSpec('uk.gov.hmcts.cp:api-cp-crime-results-enforcementgateway:0.0.0-0d0af98')
+  implementation('uk.gov.hmcts.cp:api-cp-crime-results-enforcementgateway:0.0.0-8c4b55b')
+  apiSpec('uk.gov.hmcts.cp:api-cp-crime-results-enforcementgateway:0.0.0-8c4b55b')
   // Generated models carry @Schema annotations; needed on the compile classpath (-Werror), as in service-cp-crime-results-pcr
   implementation 'io.swagger.core.v3:swagger-annotations:2.2.55'
 

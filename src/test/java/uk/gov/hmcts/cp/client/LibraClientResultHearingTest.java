@@ -327,6 +327,8 @@ class LibraClientResultHearingTest {
                     assertThat(e.getLibraStatus()).isNull();
                     assertThat(e.getErrorCode()).isNull();
                     assertThat(e.getMessage()).isEqualTo("Libra hearing-result call failed (no response)");
+                    // feature 008 (CIMD-4635): the connection was never opened, so Libra certainly did not get it
+                    assertThat(e.getKind()).isEqualTo(LibraCallException.Kind.NOT_DELIVERED);
                 });
         assertThat(output.getAll()).contains("Libra hearingResulted (via APIM) got no response for caseUrn E012345678: ResourceAccessException")
                 .doesNotContain("Connection refused").doesNotContain(NEVER_LOGGED)
@@ -356,6 +358,83 @@ class LibraClientResultHearingTest {
                     assertThat(e.getLibraStatus()).isEqualTo(503);
                     assertThat(e.getErrorCode()).isEqualTo("E503");
                     assertThat(e.getErrorDescription()).isEqualTo("GoB unavailable");
+                });
+    }
+
+    // ---- Workflow feature 008 (CIMD-4635, research R2; tasks T019): the failure kind of every failure ----
+
+    @ParameterizedTest
+    @ValueSource(ints = {429, 500, 502, 503})
+    void libraOrApimNotHandlingTheRequestShouldBeNotDelivered(final int status) {
+        assertThat(LibraCallException.fromResponse(status, null).getKind()).isEqualTo(LibraCallException.Kind.NOT_DELIVERED);
+    }
+
+    // feature 008 review (decision 2026-12-22): APIM's own 504 comes while a slow Libra may still process the request
+    @org.junit.jupiter.api.Test
+    void apimGatewayTimeoutShouldBeOutcomeUnknown() {
+        assertThat(LibraCallException.fromResponse(504, null).getKind()).isEqualTo(LibraCallException.Kind.OUTCOME_UNKNOWN);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {301, 302, 400, 401, 403, 404, 409, 422})
+    void libraOrApimRefusingTheRequestShouldBeRejected(final int status) {
+        assertThat(LibraCallException.fromResponse(status, null).getKind()).isEqualTo(LibraCallException.Kind.REJECTED);
+    }
+
+    @Test
+    void anAcceptedButInvalidReplyShouldBeInvalidResponse() {
+        assertThat(LibraCallException.invalidResponse(200, "empty response body").getKind())
+                .isEqualTo(LibraCallException.Kind.INVALID_RESPONSE);
+    }
+
+    @Test
+    void aConnectionNeverOpenedShouldBeNotDelivered() {
+        final org.springframework.web.client.ResourceAccessException wrapped =
+                new org.springframework.web.client.ResourceAccessException("I/O error", new java.io.IOException(
+                        new java.net.ConnectException("Connection refused")));
+        assertThat(LibraCallException.noResponse(wrapped).getKind()).isEqualTo(LibraCallException.Kind.NOT_DELIVERED);
+        assertThat(LibraCallException.noResponse(new java.net.http.HttpConnectTimeoutException("connect timed out")).getKind())
+                .isEqualTo(LibraCallException.Kind.NOT_DELIVERED);
+        assertThat(LibraCallException.noResponse(new java.net.UnknownHostException("apim.example")).getKind())
+                .isEqualTo(LibraCallException.Kind.NOT_DELIVERED);
+        assertThat(LibraCallException.noResponse(new java.io.IOException(new java.nio.channels.UnresolvedAddressException())).getKind())
+                .isEqualTo(LibraCallException.Kind.NOT_DELIVERED);
+        assertThat(LibraCallException.noResponse(new java.net.NoRouteToHostException("no route")).getKind())
+                .isEqualTo(LibraCallException.Kind.NOT_DELIVERED);
+    }
+
+    @Test
+    void noReplyAfterSendingShouldBeOutcomeUnknown() {
+        assertThat(LibraCallException.noResponse(new java.net.http.HttpTimeoutException("request timed out")).getKind())
+                .isEqualTo(LibraCallException.Kind.OUTCOME_UNKNOWN);
+        assertThat(LibraCallException.noResponse(new java.io.IOException("Connection reset")).getKind())
+                .isEqualTo(LibraCallException.Kind.OUTCOME_UNKNOWN);
+        assertThat(LibraCallException.noResponse(null).getKind()).isEqualTo(LibraCallException.Kind.OUTCOME_UNKNOWN);
+    }
+
+    @Test
+    void anIoErrorAfterSendingShouldBeOutcomeUnknown() {
+        server.expect(requestTo(BASE_URL + "/hearingResulted"))
+                .andRespond(org.springframework.test.web.client.response.MockRestResponseCreators.withException(
+                        new java.net.SocketTimeoutException("Read timed out")));
+
+        assertThatThrownBy(() -> client().resultHearing(HearingResultedFixtures.request()))
+                .isInstanceOfSatisfying(LibraCallException.class,
+                        e -> assertThat(e.getKind()).isEqualTo(LibraCallException.Kind.OUTCOME_UNKNOWN));
+    }
+
+    // workflow feature 008 test review: a client failure that is not a transport error (e.g. a converter fault) happens
+    // after the request may have gone: outcome unknown, never resent automatically
+    @org.junit.jupiter.api.Test
+    void aClientFailureOtherThanTransportShouldBeOutcomeUnknown() {
+        server.expect(requestTo(BASE_URL + "/hearingResulted")).andRespond(request -> {
+            throw new org.springframework.web.client.RestClientException("converter failure");
+        });
+
+        assertThatThrownBy(() -> client().resultHearing(HearingResultedFixtures.request()))
+                .isInstanceOfSatisfying(LibraCallException.class, e -> {
+                    assertThat(e.getKind()).isEqualTo(LibraCallException.Kind.OUTCOME_UNKNOWN);
+                    assertThat(e.getLibraStatus()).isNull();
                 });
     }
 }

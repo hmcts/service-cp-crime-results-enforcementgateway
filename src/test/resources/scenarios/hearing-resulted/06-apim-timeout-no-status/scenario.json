@@ -1,14 +1,14 @@
 {
-  "description": "APIM replies after the read timeout: 502 with no Libra status (outcome unknown)",
+  "description": "APIM replies after the read timeout: 504 LIBRA_OUTCOME_UNKNOWN with no Libra status",
   "apim": {
     "status": 200,
     "bodyResource": "hearingresulted/response.json",
     "delayMs": 2500
   },
   "expected": {
-    "status": 502,
+    "status": 504,
     "apimCalls": 1,
-    "error": "LIBRA_CALL_FAILED",
+    "error": "LIBRA_OUTCOME_UNKNOWN",
     "details": {
       "libraStatus": null,
       "errorCode": null

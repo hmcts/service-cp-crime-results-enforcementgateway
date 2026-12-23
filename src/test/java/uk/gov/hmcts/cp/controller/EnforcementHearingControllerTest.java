@@ -7,12 +7,14 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.node.ObjectNode;
 import uk.gov.hmcts.cp.client.LibraCallException;
 import uk.gov.hmcts.cp.client.LibraClient;
+import uk.gov.hmcts.cp.config.EnforcementFlag;
 import uk.gov.hmcts.cp.openapi.model.ConfirmedHearing;
 import uk.gov.hmcts.cp.openapi.model.HearingResultedRequest;
 import uk.gov.hmcts.cp.openapi.model.HearingResultedResponse;
@@ -36,6 +38,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(EnforcementHearingController.class)
+@Import(EnforcementFlag.class) // on in test contexts (src/test/resources/config/application.properties)
 @SuppressWarnings("PMD.UnitTestShouldIncludeAssert") // MockMvc andExpect() calls are assertions
 class EnforcementHearingControllerTest {
 
@@ -87,12 +90,13 @@ class EnforcementHearingControllerTest {
     }
 
     @Test
-    void libraFailureShouldReturn502WithLibraDetails() throws Exception {
-        when(libraClient.resultHearing(any())).thenThrow(new LibraCallException(404, "E1", "not found", null));
+    void libraRefusalShouldReturn422WithLibraDetails() throws Exception {
+        when(libraClient.resultHearing(any())).thenThrow(LibraCallException.fromResponse(404,
+                "{\"errorCode\":\"E1\",\"errorDescription\":\"not found\"}"));
 
         mockMvc.perform(post("/hearingResulted").contentType(MediaType.APPLICATION_JSON).content(HearingResultedFixtures.requestJson()))
-                .andExpect(status().isBadGateway())
-                .andExpect(jsonPath("$.error").value("LIBRA_CALL_FAILED"))
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.error").value("LIBRA_REJECTED"))
                 .andExpect(jsonPath("$.details.libraStatus").value(404))
                 .andExpect(jsonPath("$.details.errorCode").value("E1"))
                 .andExpect(jsonPath("$.details.errorDescription").value("not found"));
@@ -131,12 +135,12 @@ class EnforcementHearingControllerTest {
     }
 
     @Test
-    void confirmedHearingLibraFailureShouldPropagateToTheHandlerAs502() throws Exception {
-        doThrow(new LibraCallException(500, null, null, null)).when(libraClient).confirmHearing(any());
+    void confirmedHearingLibraFailureShouldPropagateToTheHandlerAs503NotDelivered() throws Exception {
+        doThrow(new LibraCallException(500, null, null, LibraCallException.Kind.NOT_DELIVERED, null)).when(libraClient).confirmHearing(any());
 
         mockMvc.perform(post("/confirmedHearing").contentType(MediaType.APPLICATION_JSON).content(CONFIRMED_HEARING_JSON))
-                .andExpect(status().isBadGateway())
-                .andExpect(jsonPath("$.error").value("LIBRA_CALL_FAILED"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error").value("LIBRA_NOT_DELIVERED"))
                 .andExpect(jsonPath("$.details.libraStatus").value(500));
     }
 
@@ -218,13 +222,13 @@ class EnforcementHearingControllerTest {
 
     // no response from APIM (timeout, connection refused): libraStatus is present and null, so the workflow can tell
     @Test
-    void libraNoResponseShouldReturn502WithNullLibraStatus() throws Exception {
+    void libraNoResponseShouldReturn504OutcomeUnknownWithNullLibraStatus() throws Exception {
         when(libraClient.resultHearing(any())).thenThrow(LibraCallException.noResponse(new IOException("timed out")));
 
         final String response = mockMvc.perform(post("/hearingResulted").contentType(MediaType.APPLICATION_JSON)
                         .content(HearingResultedFixtures.requestJson()))
-                .andExpect(status().isBadGateway())
-                .andExpect(jsonPath("$.error").value("LIBRA_CALL_FAILED"))
+                .andExpect(status().isGatewayTimeout())
+                .andExpect(jsonPath("$.error").value("LIBRA_OUTCOME_UNKNOWN"))
                 .andExpect(jsonPath("$.message").value("Libra hearing-result call failed (no response)"))
                 .andExpect(jsonPath("$.details", hasKey("libraStatus")))
                 .andExpect(jsonPath("$.details.libraStatus").value(nullValue()))
@@ -243,5 +247,17 @@ class EnforcementHearingControllerTest {
                 .andExpect(status().isBadGateway())
                 .andExpect(jsonPath("$.details.libraStatus").value(200))
                 .andExpect(jsonPath("$.details.errorCode").value("INVALID_RESPONSE"));
+    }
+
+    // ---- Workflow feature 008 (contracts/gateway-failure-responses.md; tasks T056): postConfirmedHearing per kind ----
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"NOT_DELIVERED,503", "REJECTED,422", "OUTCOME_UNKNOWN,504"})
+    void confirmedHearingFailureShouldBeAnsweredPerKind(final LibraCallException.Kind kind, final int status) throws Exception {
+        doThrow(new LibraCallException(null, null, null, kind, null)).when(libraClient).confirmHearing(any());
+
+        mockMvc.perform(post("/confirmedHearing").contentType(MediaType.APPLICATION_JSON).content(CONFIRMED_HEARING_JSON))
+                .andExpect(status().is(status))
+                .andExpect(jsonPath("$.error").value("LIBRA_" + kind));
     }
 }

@@ -17,9 +17,11 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Error mapping for the gateway contract. A payload that fails validation returns 400. Libra/APIM
- * rejecting the call, failing or timing out returns 502, with Libra's status and error fields in
- * {@code details}. Messages never echo the request payload (PII, FR-017).
+ * Error mapping for the gateway contract. A payload that fails validation returns 400. A failed Libra/APIM call returns
+ * one status per failure kind (workflow feature 008, CIMD-4635, contracts/gateway-failure-responses.md): 503
+ * {@code LIBRA_NOT_DELIVERED} (safe to retry), 422 {@code LIBRA_REJECTED}, 504 {@code LIBRA_OUTCOME_UNKNOWN}, 502
+ * {@code LIBRA_INVALID_RESPONSE}; Libra's status and error fields stay in {@code details}. While enforcement is off (workflow feature 008, FR-028) both endpoints answer 503
+ * {@code ENFORCEMENT_DISABLED}. Messages never echo the request payload (PII, FR-017).
  */
 @Slf4j
 @RestControllerAdvice
@@ -39,7 +41,20 @@ public class GlobalExceptionHandler {
         details.put("libraStatus", e.getLibraStatus());
         details.put("errorCode", e.getErrorCode());
         details.put("errorDescription", e.getErrorDescription());
-        return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(error("LIBRA_CALL_FAILED", e.getMessage(), details));
+        final HttpStatus status = switch (e.getKind()) {
+            case NOT_DELIVERED -> HttpStatus.SERVICE_UNAVAILABLE;
+            case REJECTED -> HttpStatus.UNPROCESSABLE_CONTENT;
+            case OUTCOME_UNKNOWN -> HttpStatus.GATEWAY_TIMEOUT;
+            case INVALID_RESPONSE -> HttpStatus.BAD_GATEWAY;
+        };
+        return ResponseEntity.status(status).body(error("LIBRA_" + e.getKind().name(), e.getMessage(), details));
+    }
+
+    /** Workflow feature 008 (FR-028): enforcement is switched off here; nothing was sent to Libra. */
+    @ExceptionHandler(EnforcementDisabledException.class)
+    public ResponseEntity<ErrorResponse> handleEnforcementDisabled(final EnforcementDisabledException e) {
+        log.warn("Enforcement request not forwarded: enforcement is off (503)");
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(error("ENFORCEMENT_DISABLED", e.getMessage(), Map.of()));
     }
 
     private static ErrorResponse error(final String code, final String message, final Map<String, Object> details) {

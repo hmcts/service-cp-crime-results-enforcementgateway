@@ -31,8 +31,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * Feature 007 (contracts/gateway-confirmed-hearing-forward.md): {@code POST /confirmedHearing} from the workflow →
  * controller → LibraClient → WireMock (as APIM), end to end. The gateway forwards the body unchanged with the
- * subscription key, answers 200 when APIM accepts, 400 for a body that fails the contract (no APIM call), and 502
- * {@code LIBRA_CALL_FAILED} when APIM fails or does not answer. APIM's error body is never logged.
+ * subscription key, answers 200 when APIM accepts, 400 for a body that fails the contract (no APIM call), and
+ * one status per failure kind (workflow feature 008) when APIM fails or does not answer. APIM's error body is never logged.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -103,14 +103,14 @@ class ConfirmedHearingGatewayIntegrationTest {
     }
 
     @Test
-    void apimErrorShouldBecome502WithLibrasStatusAndNotLogTheErrorBody(final CapturedOutput output) throws Exception {
+    void apim500ShouldBecome503NotDeliveredWithLibrasStatusAndNotLogTheErrorBody(final CapturedOutput output) throws Exception {
         APIM.stubFor(post(urlEqualTo(CONFIRMED_HEARING_PATH))
                 .willReturn(aResponse().withStatus(500).withHeader("Content-Type", "application/json")
                         .withBody("{\"errorCode\":\"E500\",\"errorDescription\":\"defendant Edward Harrison\"}")));
 
         mockMvc.perform(MockMvcRequestBuilders.post(CONFIRMED_HEARING_PATH).contentType(MediaType.APPLICATION_JSON).content(CONFIRMED_HEARING))
-                .andExpect(status().isBadGateway())
-                .andExpect(jsonPath("$.error").value("LIBRA_CALL_FAILED"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error").value("LIBRA_NOT_DELIVERED"))
                 .andExpect(jsonPath("$.details.libraStatus").value(500))
                 .andExpect(result -> assertThat(OwnContract.violations("ErrorResponse",
                         result.getResponse().getContentAsString())).isEmpty());
@@ -121,13 +121,13 @@ class ConfirmedHearingGatewayIntegrationTest {
     }
 
     @Test
-    void noAnswerFromApimShouldBecome502WithANullLibraStatus(final CapturedOutput output) throws Exception {
+    void noAnswerFromApimShouldBecome504OutcomeUnknownWithANullLibraStatus(final CapturedOutput output) throws Exception {
         APIM.stubFor(post(urlEqualTo(CONFIRMED_HEARING_PATH))
                 .willReturn(aResponse().withStatus(200).withFixedDelay(READ_TIMEOUT_MS * 4)));
 
         mockMvc.perform(MockMvcRequestBuilders.post(CONFIRMED_HEARING_PATH).contentType(MediaType.APPLICATION_JSON).content(CONFIRMED_HEARING))
-                .andExpect(status().isBadGateway())
-                .andExpect(jsonPath("$.error").value("LIBRA_CALL_FAILED"))
+                .andExpect(status().isGatewayTimeout())
+                .andExpect(jsonPath("$.error").value("LIBRA_OUTCOME_UNKNOWN"))
                 .andExpect(jsonPath("$.details", org.hamcrest.Matchers.hasKey("libraStatus")))
                 .andExpect(jsonPath("$.details.libraStatus").value(org.hamcrest.Matchers.nullValue()));
 
@@ -185,14 +185,14 @@ class ConfirmedHearingGatewayIntegrationTest {
         APIM.verify(1, postRequestedFor(urlEqualTo(CONFIRMED_HEARING_PATH)).withRequestBody(equalToJson(CONFIRMED_HEARING, false, false)));
     }
 
-    // APIM refusing the subscription key (401) is a Libra-side failure: 502 with the status, no retry
+    // APIM refusing the subscription key (401) is a refusal: 422 LIBRA_REJECTED with the status, no retry
     @Test
-    void apimUnauthorisedShouldBecome502WithItsStatus() throws Exception {
+    void apimUnauthorisedShouldBecome422RejectedWithItsStatus() throws Exception {
         APIM.stubFor(post(urlEqualTo(CONFIRMED_HEARING_PATH)).willReturn(aResponse().withStatus(401)));
 
         mockMvc.perform(MockMvcRequestBuilders.post(CONFIRMED_HEARING_PATH).contentType(MediaType.APPLICATION_JSON).content(CONFIRMED_HEARING))
-                .andExpect(status().isBadGateway())
-                .andExpect(jsonPath("$.error").value("LIBRA_CALL_FAILED"))
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.error").value("LIBRA_REJECTED"))
                 .andExpect(jsonPath("$.details.libraStatus").value(401));
         assertThat(APIM.findAll(postRequestedFor(urlEqualTo(CONFIRMED_HEARING_PATH)))).hasSize(1);
     }
@@ -215,5 +215,76 @@ class ConfirmedHearingGatewayIntegrationTest {
                 .andExpect(jsonPath("$.error").value("INVALID_PAYLOAD"));
 
         assertThat(APIM.findAll(postRequestedFor(urlEqualTo(CONFIRMED_HEARING_PATH)))).isEmpty();
+    }
+
+    // ---- Workflow feature 008 (contracts/gateway-failure-responses.md; tasks T057): every failure answer ----
+
+    @Test
+    void apim400ShouldBecome422Rejected() throws Exception {
+        APIM.stubFor(post(urlEqualTo(CONFIRMED_HEARING_PATH)).willReturn(aResponse().withStatus(400)));
+
+        mockMvc.perform(MockMvcRequestBuilders.post(CONFIRMED_HEARING_PATH).contentType(MediaType.APPLICATION_JSON).content(CONFIRMED_HEARING))
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.error").value("LIBRA_REJECTED"))
+                .andExpect(jsonPath("$.details.libraStatus").value(400))
+                .andExpect(result -> assertThat(OwnContract.violations("ErrorResponse",
+                        result.getResponse().getContentAsString())).isEmpty());
+    }
+
+    // a redirect is not followed: refused, so rejected
+    @Test
+    void apimRedirectShouldBecome422Rejected() throws Exception {
+        APIM.stubFor(post(urlEqualTo(CONFIRMED_HEARING_PATH)).willReturn(aResponse().withStatus(302).withHeader("Location", "https://elsewhere")));
+
+        mockMvc.perform(MockMvcRequestBuilders.post(CONFIRMED_HEARING_PATH).contentType(MediaType.APPLICATION_JSON).content(CONFIRMED_HEARING))
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.error").value("LIBRA_REJECTED"))
+                .andExpect(jsonPath("$.details.libraStatus").value(302));
+    }
+
+    // throttled: it did not reach Libra
+    @Test
+    void apim429ShouldBecome503NotDelivered() throws Exception {
+        APIM.stubFor(post(urlEqualTo(CONFIRMED_HEARING_PATH)).willReturn(aResponse().withStatus(429)));
+
+        mockMvc.perform(MockMvcRequestBuilders.post(CONFIRMED_HEARING_PATH).contentType(MediaType.APPLICATION_JSON).content(CONFIRMED_HEARING))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error").value("LIBRA_NOT_DELIVERED"))
+                .andExpect(jsonPath("$.details.libraStatus").value(429));
+    }
+
+    // Libra's 503 itself: not delivered, its own status kept in the details (constitution I)
+    @Test
+    void apim503ShouldBecome503NotDeliveredWithLibrasStatus() throws Exception {
+        APIM.stubFor(post(urlEqualTo(CONFIRMED_HEARING_PATH)).willReturn(aResponse().withStatus(503)));
+
+        mockMvc.perform(MockMvcRequestBuilders.post(CONFIRMED_HEARING_PATH).contentType(MediaType.APPLICATION_JSON).content(CONFIRMED_HEARING))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.details.libraStatus").value(503));
+    }
+
+    // workflow feature 008 review: the real client (not a mocked exception): APIM accepts the request, then the connection
+    // breaks before an answer: Libra may have it, so outcome unknown, never "not delivered"
+    @Test
+    void connectionResetAfterSendingShouldBecome504OutcomeUnknown() throws Exception {
+        APIM.stubFor(post(urlEqualTo(CONFIRMED_HEARING_PATH))
+                .willReturn(aResponse().withFault(com.github.tomakehurst.wiremock.http.Fault.CONNECTION_RESET_BY_PEER)));
+
+        mockMvc.perform(MockMvcRequestBuilders.post(CONFIRMED_HEARING_PATH).contentType(MediaType.APPLICATION_JSON).content(CONFIRMED_HEARING))
+                .andExpect(status().isGatewayTimeout())
+                .andExpect(jsonPath("$.error").value("LIBRA_OUTCOME_UNKNOWN"))
+                .andExpect(jsonPath("$.details.libraStatus").value(org.hamcrest.Matchers.nullValue()));
+    }
+
+    // workflow feature 008 review (decision 2026-12-22): APIM gives up before the gateway, so a slow Libra shows up as an
+    // APIM 504; Libra may still process it, so it is outcome unknown (504), never "not delivered" (no resend)
+    @Test
+    void apim504ShouldBecome504OutcomeUnknownWithItsStatus() throws Exception {
+        APIM.stubFor(post(urlEqualTo(CONFIRMED_HEARING_PATH)).willReturn(aResponse().withStatus(504)));
+
+        mockMvc.perform(MockMvcRequestBuilders.post(CONFIRMED_HEARING_PATH).contentType(MediaType.APPLICATION_JSON).content(CONFIRMED_HEARING))
+                .andExpect(status().isGatewayTimeout())
+                .andExpect(jsonPath("$.error").value("LIBRA_OUTCOME_UNKNOWN"))
+                .andExpect(jsonPath("$.details.libraStatus").value(504));
     }
 }

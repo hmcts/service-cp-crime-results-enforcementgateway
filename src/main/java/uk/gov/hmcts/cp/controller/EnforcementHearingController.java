@@ -4,6 +4,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.RestController;
 import uk.gov.hmcts.cp.client.LibraClient;
+import uk.gov.hmcts.cp.config.EnforcementFlag;
 import uk.gov.hmcts.cp.openapi.api.EnforcementHearingApi;
 import uk.gov.hmcts.cp.openapi.model.ConfirmedHearing;
 import uk.gov.hmcts.cp.openapi.model.HearingResultedRequest;
@@ -27,15 +28,25 @@ import uk.gov.hmcts.cp.openapi.model.HearingResultedResponse;
 public class EnforcementHearingController implements EnforcementHearingApi {
 
     private final LibraClient libraClient;
+    private final EnforcementFlag enforcement;
 
     @Override
     public ResponseEntity<Void> postConfirmedHearing(final ConfirmedHearing confirmedHearing) {
+        requireEnforcement();
         libraClient.confirmHearing(confirmedHearing);
         return ResponseEntity.ok().build();
     }
 
     @Override
     public ResponseEntity<HearingResultedResponse> postHearingResulted(final HearingResultedRequest hearingResultedRequest) {
+        requireEnforcement();
         return ResponseEntity.ok(libraClient.resultHearing(hearingResultedRequest));
+    }
+
+    /** Feature 008 (FR-028): while the umbrella enforcement feature flag is off, nothing is forwarded to Libra. */
+    private void requireEnforcement() {
+        if (!enforcement.isEnabled()) {
+            throw new EnforcementDisabledException();
+        }
     }
 }

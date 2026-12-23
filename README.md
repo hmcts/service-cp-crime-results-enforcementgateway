@@ -11,8 +11,8 @@ APIM, and answers with Libra's outcome. It holds no business rules and stores no
 
 - **Hearing confirmation — `POST /confirmedHearing`** (feature 007, CIMD-4531): the workflow sends one `ConfirmedHearing`
   (`caseUrn`, `courtHearingLocation`, `dateOfHearing`, `timeOfHearing`) per enforcement case when Listing confirms or
-  changes a hearing; the gateway forwards it to APIM (`libra-confirmedhearing`) and answers 200, or 502
-  `LIBRA_CALL_FAILED` when Libra fails or does not answer.
+  changes a hearing; the gateway forwards it to APIM (`libra-confirmedhearing`) and answers 200, or the failure
+  statuses below (same kinds as `/hearingResulted`; no `INVALID_RESPONSE`, as nothing is read from Libra's reply).
 - **Hearing result — `POST /hearingResulted`** (CIMD-4246): below.
 
 Until feature 007 the gateway itself listened for Listing's `hearing-confirmed` / `hearing-updated` events and decided
@@ -33,6 +33,11 @@ Libra is reached through Azure APIM (`cp.libra.apim-base-url` / `cp.libra.apim-s
 `application.yaml`). At startup the service logs one line beginning `Effective configuration.` with the APIM host
 (`StartupPropertiesValidator`).
 
+**Umbrella enforcement feature flag** (`ENFORCEMENT_ENABLED`, `cp.enforcement.enabled`, default `false`; workflow
+feature 008, FR-028): one switch for all CCT-1222 enforcement logic. While it is off, `POST /hearingResulted` and
+`POST /confirmedHearing` answer `503` with `error: ENFORCEMENT_DISABLED` and call nothing. It is `"true"` in STE only
+until go-live (`cpp-aks-deploy`; `"false"` set explicitly in the shared values); the startup line says `enforcement=on|off`.
+
 ## Hearing result to Libra — `POST /hearingResulted` (CIMD-4246)
 
 The gateway now also has a synchronous **inbound** endpoint, `POST /hearingResulted`. It is called only by
@@ -47,10 +52,18 @@ outbound connection point:
   Libra's `HearingResultedResponse` is returned **semantically unchanged**: null fields are left out, unknown
   fields are dropped, and timestamps are normalised. Absent optional blocks are never sent as JSON nulls.
 - **Responses**: `200` Libra's body; `400` payload doesn't match the contract (`error: INVALID_PAYLOAD`); `415`
-  wrong content type; `502` Libra/APIM rejected (any non-2xx, incl. 3xx), failed or timed out (`error:
-  LIBRA_CALL_FAILED`, `details.libraStatus` / `errorCode` / `errorDescription`; `libraStatus` null = no
-  response), **or** Libra returned 2xx with an empty or invalid body (`libraStatus` 200, `errorCode`
-  `INVALID_RESPONSE`: GOB accepted it). No retries. Unknown request fields are dropped, and the request's
+  wrong content type. Since workflow feature 008 (CIMD-4635) a Libra failure is answered by its **failure kind**, so
+  the workflow knows whether it may send again; Libra's own status and error code stay in `details.libraStatus` /
+  `errorCode` / `errorDescription` (`libraStatus` null = no response):
+  - `503` `LIBRA_NOT_DELIVERED`: Libra certainly did not get it (connection never opened, TLS handshake failed, or
+    Libra/APIM answered 429 or a 5xx other than 504);
+  - `422` `LIBRA_REJECTED`: Libra or APIM refused it (4xx other than 429, or a 3xx, not followed);
+  - `504` `LIBRA_OUTCOME_UNKNOWN`: no answer in time, the connection broke after sending, or APIM answered 504 (its
+    35 s timeout comes before this gateway's 40 s, while a slow Libra may still process it): Libra may have it;
+  - `502` `LIBRA_INVALID_RESPONSE`: Libra answered 2xx with an empty or invalid body (it processed the request;
+    `/hearingResulted` only);
+  - `503` `ENFORCEMENT_DISABLED`: the enforcement feature flag is off (below).
+  No retries: the workflow retries or parks (contract `api-cp-crime-results-enforcementgateway` 0.3.0). Unknown request fields are dropped, and the request's
   `uniqueItems` / `additionalProperties: false` aren't enforced (workflow research.md open item 16).
 - **Timeouts** (`cp.libra.connect-timeout-ms` 5000 / `cp.libra.read-timeout-ms` 40000, env
   `LIBRA_CONNECT_TIMEOUT_MS` / `LIBRA_READ_TIMEOUT_MS`): part of a budget where each hop gives up before
@@ -92,7 +105,9 @@ gradle test       # unit and integration tests only
 The integration tests need no external services: `POST /hearingResulted` and `POST /confirmedHearing` are called
 through MockMvc, and WireMock stands in for APIM. Most `/hearingResulted` cases are data-driven: **add a folder, not
 test code**. Folders run in name order, and an unknown field in a `scenario.json` fails the test.
-`ConfirmedHearingGatewayIntegrationTest` covers the forward (200, 202, 400, 415, 502, no answer, no retry).
+`ConfirmedHearingGatewayIntegrationTest` covers the forward (200, 202, 400, 415, and each failure kind: 400/401/302 →
+422, 429/500/503 → 503, no answer → 504; no retry); `HearingResultedApimUnreachableIntegrationTest` covers APIM
+unreachable → 503 on both endpoints.
 
 **`src/test/resources/scenarios/hearing-resulted/<NN-name>/scenario.json`** (`POST /hearingResulted`)
 
