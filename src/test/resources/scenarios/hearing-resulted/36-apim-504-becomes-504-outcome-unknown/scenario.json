@@ -1,0 +1,20 @@
+{
+  "description": "APIM 504 (its own gateway timeout: it gives up at 35 s, before the gateway's 40 s, while a slow Libra may still process the result): 504 LIBRA_OUTCOME_UNKNOWN (never resent automatically) with libraStatus 504 (workflow feature 008 review, decision 2026-12-22)",
+  "apim": {
+    "status": 504,
+    "body": {
+      "errorCode": "E504",
+      "errorDescription": "Gateway timeout"
+    }
+  },
+  "expected": {
+    "status": 504,
+    "apimCalls": 1,
+    "error": "LIBRA_OUTCOME_UNKNOWN",
+    "details": {
+      "libraStatus": 504,
+      "errorCode": "E504",
+      "errorDescription": "Gateway timeout"
+    }
+  }
+}

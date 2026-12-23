@@ -1,5 +1,5 @@
 {
-  "description": "APIM answers 302: redirects are not followed, 502 with libraStatus 302",
+  "description": "APIM answers 302: redirects are not followed (APIM configuration problem), 422 LIBRA_REJECTED with libraStatus 302",
   "apim": {
     "status": 302,
     "headers": {
@@ -7,9 +7,9 @@
     }
   },
   "expected": {
-    "status": 502,
+    "status": 422,
     "apimCalls": 1,
-    "error": "LIBRA_CALL_FAILED",
+    "error": "LIBRA_REJECTED",
     "details": {
       "libraStatus": 302
     }

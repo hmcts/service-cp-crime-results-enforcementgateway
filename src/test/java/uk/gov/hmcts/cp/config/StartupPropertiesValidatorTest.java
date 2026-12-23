@@ -17,18 +17,18 @@ class StartupPropertiesValidatorTest {
 
     @Test
     void startup_line_should_carry_the_apim_host_only(final CapturedOutput output) {
-        assertThatCode(() -> new StartupPropertiesValidator("https://apim.example/enforcement?token=secret").afterPropertiesSet())
+        assertThatCode(() -> new StartupPropertiesValidator("https://apim.example/enforcement?token=secret", new EnforcementFlag(true)).afterPropertiesSet())
                 .doesNotThrowAnyException();
 
-        assertThat(output).contains("Effective configuration. libraApimHost=apim.example")
+        assertThat(output).contains("Effective configuration. enforcement=on libraApimHost=apim.example")
                 .doesNotContain("token=secret").doesNotContain("/enforcement")
                 .doesNotContain("hearingAllocationListener").doesNotContain("progressionHost").doesNotContain("brokerHost");
     }
 
     @Test
     void unset_apim_url_should_start_and_show_as_unknown_host(final CapturedOutput output) {
-        assertThatCode(() -> new StartupPropertiesValidator("").afterPropertiesSet()).doesNotThrowAnyException();
-        assertThat(output).contains("libraApimHost=?");
+        assertThatCode(() -> new StartupPropertiesValidator("", new EnforcementFlag(false)).afterPropertiesSet()).doesNotThrowAnyException();
+        assertThat(output).contains("enforcement=off").contains("libraApimHost=?");
     }
 
     @Test

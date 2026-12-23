@@ -89,14 +89,15 @@ class HearingResultedGatewayIntegrationTest {
     }
 
     @Test
-    void libra404ShouldBecome502WithDetails(final CapturedOutput output) throws Exception {
+    void libra404ShouldBecome422RejectedWithDetails(final CapturedOutput output) throws Exception {
         APIM.stubFor(post(urlEqualTo("/hearingResulted"))
                 .willReturn(aResponse().withStatus(404).withHeader("Content-Type", "application/json")
                         .withBody("{\"errorCode\":\"E404\",\"errorDescription\":\"No GoB enforcement record\"}")));
 
         mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/hearingResulted")
                         .contentType(MediaType.APPLICATION_JSON).content(HearingResultedFixtures.requestJson()))
-                .andExpect(status().isBadGateway())
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.error").value("LIBRA_REJECTED"))
                 .andExpect(jsonPath("$.details.libraStatus").value(404))
                 .andExpect(jsonPath("$.details.errorCode").value("E404"))
                 .andExpect(result -> assertThat(OwnContract.violations("ErrorResponse",
@@ -105,15 +106,15 @@ class HearingResultedGatewayIntegrationTest {
     }
 
     @Test
-    void apimSlowerThanReadTimeoutShouldBecome502(final CapturedOutput output) throws Exception {
+    void apimSlowerThanReadTimeoutShouldBecome504OutcomeUnknown(final CapturedOutput output) throws Exception {
         APIM.stubFor(post(urlEqualTo("/hearingResulted"))
                 .willReturn(aResponse().withStatus(200).withFixedDelay(READ_TIMEOUT_MS * 4)
                         .withHeader("Content-Type", "application/json").withBody(HearingResultedFixtures.responseJson())));
 
         mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/hearingResulted")
                         .contentType(MediaType.APPLICATION_JSON).content(HearingResultedFixtures.requestJson()))
-                .andExpect(status().isBadGateway())
-                .andExpect(jsonPath("$.error").value("LIBRA_CALL_FAILED"))
+                .andExpect(status().isGatewayTimeout())
+                .andExpect(jsonPath("$.error").value("LIBRA_OUTCOME_UNKNOWN"))
                 // no response: libraStatus is sent as null (outcome at GOB unknown), not left out
                 .andExpect(jsonPath("$.details", org.hamcrest.Matchers.hasKey("libraStatus")))
                 .andExpect(jsonPath("$.details.libraStatus").value(org.hamcrest.Matchers.nullValue()))
@@ -250,7 +251,7 @@ class HearingResultedGatewayIntegrationTest {
 
         mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/hearingResulted")
                         .contentType(MediaType.APPLICATION_JSON).content(HearingResultedFixtures.requestJson()))
-                .andExpect(status().isBadGateway())
+                .andExpect(status().isUnprocessableContent())
                 .andExpect(jsonPath("$.details.libraStatus").value(400))
                 .andExpect(jsonPath("$.details.errorDescription").value("surname Synthsurname too long"));
         assertThat(output.getAll()).contains("failed for caseUrn E012345678 with HTTP 400 (E400)").doesNotContain("Synthsurname");

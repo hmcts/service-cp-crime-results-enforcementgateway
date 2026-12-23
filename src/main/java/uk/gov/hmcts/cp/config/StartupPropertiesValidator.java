@@ -21,14 +21,17 @@ import java.util.Optional;
 public class StartupPropertiesValidator implements InitializingBean {
 
     private final String libraApimBaseUrl;
+    private final EnforcementFlag enforcement;
 
-    public StartupPropertiesValidator(@Value("${cp.libra.apim-base-url:}") final String libraApimBaseUrl) {
+    public StartupPropertiesValidator(@Value("${cp.libra.apim-base-url:}") final String libraApimBaseUrl,
+                                      final EnforcementFlag enforcement) {
         this.libraApimBaseUrl = libraApimBaseUrl;
+        this.enforcement = enforcement;
     }
 
     @Override
     public void afterPropertiesSet() {
-        log.info("Effective configuration. libraApimHost={}", hostOf(libraApimBaseUrl));
+        log.info("Effective configuration. enforcement={} libraApimHost={}", enforcement.state(), hostOf(libraApimBaseUrl));
     }
 
     /** The host of a URL, and nothing else about it; {@code ?} when it can't be read. */

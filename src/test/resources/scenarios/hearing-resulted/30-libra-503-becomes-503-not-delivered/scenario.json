@@ -1,5 +1,5 @@
 {
-  "description": "Libra 503 with its error JSON: 502 with Libra's status and error fields, no retry",
+  "description": "Libra 503: 503 LIBRA_NOT_DELIVERED (safe to retry) with libraStatus 503",
   "apim": {
     "status": 503,
     "body": {
@@ -8,9 +8,9 @@
     }
   },
   "expected": {
-    "status": 502,
+    "status": 503,
     "apimCalls": 1,
-    "error": "LIBRA_CALL_FAILED",
+    "error": "LIBRA_NOT_DELIVERED",
     "details": {
       "libraStatus": 503,
       "errorCode": "E503",
